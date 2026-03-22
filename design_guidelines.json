@@ -1,0 +1,125 @@
+{
+  "project_context": "Production-ready internal Payroll & Labour Management System for an HVAC/MEP construction company. Multi-role SaaS dashboard.",
+  "theme": "light",
+  "typography": {
+    "heading_font": "Chivo",
+    "body_font": "IBM Plex Sans",
+    "rules": [
+      "No Inter, Roboto, Open Sans, Lato for headings.",
+      "Headings (>32px) MUST use tight letter spacing: tracking-tight or tracking-tighter.",
+      "Overlines / Labels MUST be Uppercase + Tiny + Wide Spacing (tracking-[0.2em]).",
+      "Line Height: Tight (leading-none) for headers, Loose (leading-relaxed) for body.",
+      "Data/Tables: Use tabular-nums utility class for numbers to align them perfectly."
+    ]
+  },
+  "colors": {
+    "archetype": "Swiss & High-Contrast (Adapted for Indian Construction context)",
+    "palette": {
+      "background": "#F7F8F9",
+      "surface": "#FFFFFF",
+      "primary": "#0A192F",
+      "primary_hover": "#112240",
+      "accent": "#FF5A00",
+      "accent_hover": "#E65100",
+      "text_main": "#0B0C10",
+      "text_muted": "#4B5563",
+      "border": "#E2E8F0",
+      "success": "#2E7D32",
+      "warning": "#F57F17",
+      "danger": "#D32F2F"
+    },
+    "rules": [
+      "Tinted Grey Rule: Never use pure #000000 or #808080. Greys must be tinted slightly cool (blue).",
+      "Never use teal green or teal blue (#1B93A4) for dashboards.",
+      "Always explicitly set text color on hover (e.g., hover:bg-slate-900 hover:text-white).",
+      "Focus States must have HIGHER contrast than default state."
+    ]
+  },
+  "visual_enhancers": {
+    "surfaces": [
+      "Grid Borders (The Technical Look): Use border-collapse style layouts for Data-heavy Dashboards and Employee Master. Expose the skeleton.",
+      "Sharp Edges: Max 6px border-radius (rounded-md) for cards, modals, and buttons. No overly soft UIs.",
+      "Neumorphism (The Tactile Variant): Subtle drop shadows (shadow-sm) with 1px border grounding (border-black/5) for dashboard widgets."
+    ],
+    "textures": [
+      "Subtle grain overlay (opacity 5%) on the login background and empty states.",
+      "No full-screen gradients. Texture > Gloss."
+    ]
+  },
+  "component_name": {
+    "buttons": "Pill-shaped or rounded-md with crisp interaction animations. Primary color for CTAs only.",
+    "tables": "Shadcn UI tables, densely packed (py-1.5 px-3). Sticky headers. Hover rows slightly darken.",
+    "inputs": "Shadcn UI Input, Select, Checkbox. Never native HTML inputs.",
+    "cards": "Flat background, 1px subtle border, no shadow by default. Hover: slight lift and shadow-md.",
+    "charts": "Shadcn charts (Recharts wrapper). Tooltips mandatory. Accessible color palette."
+  },
+  "grids": {
+    "dashboard_mode": "High Density Grid (Mode B)",
+    "rules": [
+      "Base Grid: grid-cols-1 md:grid-cols-3 lg:grid-cols-4. Tight gap (gap-4 or gap-6).",
+      "Summary widgets: col-span-1. Main charts: col-span-2 or col-span-3.",
+      "Grid items MUST be direct children of grid containers.",
+      "Use align-items: start on grid, align-self: stretch on items that need to fill."
+    ]
+  },
+  "layouts": {
+    "general": "Sidebar navigation (left, sticky) + Top header (search, profile) + Main content area.",
+    "mobile_strategy": "Bottom navigation or hamburger menu. Bottom sheets for filters (Shadcn Drawer). Large touch targets (min 44px) for attendance entry.",
+    "alignment": "Paragraphs/Labels/Inputs: left-align. Tables: left-align text, right-align numbers.",
+    "spacing": "Generous Spacing (p-6, p-8) for dashboard outer wrappers. Dense spacing for data tables."
+  },
+  "motion": {
+    "rules": [
+      "Hover states (lift, border darken) for all interactive elements.",
+      "Entrance animations (staggered for lists) using Framer Motion.",
+      "No 'transition: all'. Use specific properties: transition: transform 0.2s ease, opacity 0.2s ease.",
+      "Respect prefers-reduced-motion."
+    ]
+  },
+  "accessibility": {
+    "rules": [
+      "Normal Text (below 18px): Min 4.5:1 contrast ratio.",
+      "Never use complete transparent background in headers, overlays, or dropdowns. ALWAYS use a solid color or heavy blur with an opaque fallback.",
+      "Add aria-hidden='true' to decorative elements.",
+      "Use tabular-nums for PF/ESI/Salary amounts."
+    ]
+  },
+  "media": {
+    "icons": "Use @phosphor-icons/react (Duotone weight for marketing/auth, Regular/Bold for dense dashboard).",
+    "images": "Minimal images needed. Avatars for employees (initials fallback)."
+  },
+  "3d_libraries": {
+    "usage": "Not recommended for this payroll application. Prioritize 2D clarity (Recharts) over 3D immersion."
+  },
+  "image_urls": [
+    {
+      "url": "https://images.pexels.com/photos/3137083/pexels-photo-3137083.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+      "description": "Monochrome abstract architectural structure with triangular geometric patterns.",
+      "category": "Login Background / Auth Layout"
+    }
+  ],
+  "component_path": "/app/frontend/src/components/ui/",
+  "instructions_to_main_agent": [
+    "Run: yarn add @phosphor-icons/react framer-motion recharts",
+    "Use Shadcn UI for all interactive components (tables, calendars, dialogs, dropdowns). Do not build from scratch.",
+    "Use 'sonner' for toast notifications (located in /app/frontend/src/components/ui/sonner.js).",
+    "Implement a maker-checker workflow UI: explicit 'Approve' and 'Reject' actions with dialogs for remarks.",
+    "For the Payroll Engine, build an Excel-like grid view. Use sticky headers, dense padding, and inline editing if possible.",
+    "Ensure all monetary amounts use a currency formatter and tabular-nums class.",
+    "Note: The codebase uses .js/.jsx files, NOT .ts/.tsx. Adjust Shadcn installation and all imports accordingly."
+  ],
+  "UNIVERSAL GUIDELINES FOR MAIN AGENT": [
+    "You tend to converge toward generic, 'on distribution' outputs. Avoid this: make creative, distinctive frontends that surprise and delight.",
+    "Dark colors look good when used independently without gradients. DO NOT use dark colors as gradients.",
+    "Don't make generic centered layouts, simplistic gradients, and uniform styling.",
+    "Create depth through layered design elements with z-index hierarchy.",
+    "Use glass-morphism effects with backdrop filters (12-24px blur) only where appropriate (e.g., sticky headers).",
+    "You MUST NOT apply universal transition. Eg: transition: all. This results in breaking transforms. Always add transitions for specific interactive elements.",
+    "You MUST NOT center align the app container, ie do not add .App { text-align: center; } in the css file. This disrupts the human natural reading flow of text.",
+    "Always use modern button styles like pill-shaped, or sharp button with interaction animations & color relevant to the app style.",
+    "NEVER use AI assistant Emoji characters (like 🤖, 🎯, 📊, etc.) for icons.",
+    "Every interaction needs micro-animations - hover states, transitions, parallax effects, and entrance animations.",
+    "All interactive and key informational elements MUST include a data-testid attribute to facilitate robust automated testing (e.g., data-testid='login-form-submit-button').",
+    "Components MUST use named exports, Pages MUST use default exports."
+  ]
+}
