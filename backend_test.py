@@ -4,7 +4,7 @@ import json
 from datetime import datetime, timedelta
 
 class PayrollAPITester:
-    def __init__(self, base_url="https://payroll-hvac-india.preview.emergentagent.com"):
+    def __init__(self, base_url="https://labor-mgmt-preview.preview.emergentagent.com"):
         self.base_url = base_url
         self.token = None
         self.tests_run = 0

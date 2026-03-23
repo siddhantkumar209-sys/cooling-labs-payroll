@@ -12,7 +12,9 @@ import {
   FileText,
   SignOut,
   List,
-  X
+  X,
+  ChartLine,
+  ChatCircleDots
 } from '@phosphor-icons/react';
 
 export default function DashboardLayout() {
@@ -22,7 +24,10 @@ export default function DashboardLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   const navItems = [
-    { path: '/dashboard', label: 'Dashboard', icon: House, roles: ['Admin', 'HR', 'Supervisor', 'Accounts'] },
+    { path: '/company-dashboard', label: 'Company Home', icon: House, roles: ['Admin', 'HR', 'Supervisor', 'Accounts'] },
+    { path: '/billing', label: 'Billing', icon: CurrencyInr, roles: ['Admin'] },
+    { path: '/whatsapp-attendance', label: 'WhatsApp', icon: ChatCircleDots, roles: ['Admin', 'Supervisor'] },
+    { path: '/dashboard', label: 'Dashboard', icon: ChartLine, roles: ['Admin', 'HR', 'Supervisor', 'Accounts'] },
     { path: '/employees', label: 'Employees', icon: Users, roles: ['Admin', 'HR'] },
     { path: '/attendance', label: 'Attendance', icon: CalendarCheck, roles: ['Admin', 'HR', 'Supervisor'] },
     { path: '/ot-advance', label: 'OT & Advance', icon: ClockCounterClockwise, roles: ['Admin', 'HR', 'Supervisor'] },

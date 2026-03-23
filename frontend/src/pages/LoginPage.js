@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { Navigate, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -8,11 +8,15 @@ import { toast } from 'sonner';
 import { SignIn, User, Lock } from '@phosphor-icons/react';
 
 export default function LoginPage() {
+  const { user, login } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
-  const { login } = useAuth();
   const navigate = useNavigate();
+
+  if (user) {
+    return <Navigate to="/company-dashboard" replace />;
+  }
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -20,7 +24,7 @@ export default function LoginPage() {
     try {
       await login(email, password);
       toast.success('Login successful!');
-      navigate('/dashboard');
+      navigate('/company-dashboard', { replace: true });
     } catch (error) {
       toast.error(error.response?.data?.detail || 'Login failed');
     } finally {
@@ -29,7 +33,7 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-[#F7F8F9] p-4">
+    <div className="min-h-screen flex items-center justify-center bg-[#F7F8F9] p-4" data-testid="login-page">
       <div className="w-full max-w-md">
         <div className="bg-white rounded-md border border-[#E2E8F0] p-8 shadow-sm">
           <div className="text-center mb-8">
@@ -90,6 +94,20 @@ export default function LoginPage() {
               )}
             </Button>
           </form>
+
+          <div className="mt-4 text-center text-sm text-[#4B5563]">
+            <p>
+              New company?{' '}
+              <button
+                type="button"
+                onClick={() => navigate('/signup')}
+                className="font-semibold text-[#FF5A00] hover:underline"
+                data-testid="login-signup-link"
+              >
+                Start your free trial
+              </button>
+            </p>
+          </div>
 
           <div className="mt-6 text-center text-sm text-[#4B5563]">
             <p>Default credentials: <span className="font-semibold text-[#0B0C10]">admin@payroll.com</span> / <span className="font-semibold text-[#0B0C10]">admin123</span></p>

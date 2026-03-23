@@ -3,6 +3,11 @@ import api from '../utils/api';
 
 const AuthContext = createContext(null);
 
+const persistSession = (accessToken, userData) => {
+  localStorage.setItem('token', accessToken);
+  localStorage.setItem('user', JSON.stringify(userData));
+};
+
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -19,8 +24,13 @@ export const AuthProvider = ({ children }) => {
   const login = async (email, password) => {
     const response = await api.post('/auth/login', { email, password });
     const { access_token, user: userData } = response.data;
-    localStorage.setItem('token', access_token);
-    localStorage.setItem('user', JSON.stringify(userData));
+    persistSession(access_token, userData);
+    setUser(userData);
+    return userData;
+  };
+
+  const setSession = ({ access_token, user: userData }) => {
+    persistSession(access_token, userData);
     setUser(userData);
     return userData;
   };
@@ -38,7 +48,7 @@ export const AuthProvider = ({ children }) => {
   };
 
   return (
-    <AuthContext.Provider value={{ user, login, register, logout, loading }}>
+    <AuthContext.Provider value={{ user, login, register, logout, loading, setSession }}>
       {children}
     </AuthContext.Provider>
   );

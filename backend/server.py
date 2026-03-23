@@ -505,11 +505,14 @@ async def create_trade(
     current_user: User = Depends(require_role(UserRole.ADMIN, UserRole.HR))
 ):
     # Check for duplicate
-    result = await db.execute(select(Trade).where(Trade.name == trade_data.name))
+    result = await db.execute(select(Trade).where(
+        Trade.company_id == current_user.company_id,
+        Trade.name == trade_data.name
+    ))
     if result.scalar_one_or_none():
         raise HTTPException(status_code=400, detail="Trade name already exists")
     
-    trade = Trade(**trade_data.model_dump())
+    trade = Trade(company_id=current_user.company_id, **trade_data.model_dump())
     db.add(trade)
     await db.commit()
     await db.refresh(trade)
@@ -527,7 +530,10 @@ async def get_all_trades(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    result = await db.execute(select(Trade).where(Trade.is_active == True).order_by(Trade.name))
+    result = await db.execute(select(Trade).where(
+        Trade.company_id == current_user.company_id,
+        Trade.is_active.is_(True)
+    ).order_by(Trade.name))
     trades = result.scalars().all()
     
     return [TradeResponse(
@@ -548,7 +554,7 @@ async def create_site(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role(UserRole.ADMIN, UserRole.HR))
 ):
-    site = Site(**site_data.model_dump())
+    site = Site(company_id=current_user.company_id, **site_data.model_dump())
     db.add(site)
     await db.commit()
     await db.refresh(site)
@@ -567,7 +573,10 @@ async def get_all_sites(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    result = await db.execute(select(Site).where(Site.is_active == True).order_by(Site.name))
+    result = await db.execute(select(Site).where(
+        Site.company_id == current_user.company_id,
+        Site.is_active.is_(True)
+    ).order_by(Site.name))
     sites = result.scalars().all()
     
     return [SiteResponse(
@@ -590,11 +599,14 @@ async def create_employee(
     current_user: User = Depends(require_role(UserRole.ADMIN, UserRole.HR))
 ):
     # Check for duplicate emp_id
-    result = await db.execute(select(Employee).where(Employee.emp_id == employee_data.emp_id))
+    result = await db.execute(select(Employee).where(
+        Employee.company_id == current_user.company_id,
+        Employee.emp_id == employee_data.emp_id
+    ))
     if result.scalar_one_or_none():
         raise HTTPException(status_code=400, detail="Employee ID already exists")
     
-    employee = Employee(**employee_data.model_dump())
+    employee = Employee(company_id=current_user.company_id, **employee_data.model_dump())
     db.add(employee)
     
     # Create history entry
@@ -614,12 +626,18 @@ async def create_employee(
     trade_name = None
     site_name = None
     if employee.trade_id:
-        trade_result = await db.execute(select(Trade).where(Trade.id == employee.trade_id))
+        trade_result = await db.execute(select(Trade).where(
+            Trade.company_id == current_user.company_id,
+            Trade.id == employee.trade_id
+        ))
         trade = trade_result.scalar_one_or_none()
         trade_name = trade.name if trade else None
     
     if employee.current_site_id:
-        site_result = await db.execute(select(Site).where(Site.id == employee.current_site_id))
+        site_result = await db.execute(select(Site).where(
+            Site.company_id == current_user.company_id,
+            Site.id == employee.current_site_id
+        ))
         site = site_result.scalar_one_or_none()
         site_name = site.name if site else None
     
@@ -656,7 +674,7 @@ async def get_all_employees(
     query = select(Employee).options(
         selectinload(Employee.trade),
         selectinload(Employee.current_site)
-    )
+    ).where(Employee.company_id == current_user.company_id)
     
     filters = []
     if status:
@@ -704,7 +722,10 @@ async def get_employee(
     result = await db.execute(
         select(Employee)
         .options(selectinload(Employee.trade), selectinload(Employee.current_site))
-        .where(Employee.emp_id == emp_id)
+        .where(
+            Employee.company_id == current_user.company_id,
+            Employee.emp_id == emp_id
+        )
     )
     employee = result.scalar_one_or_none()
     
@@ -740,7 +761,10 @@ async def update_employee(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role(UserRole.ADMIN, UserRole.HR))
 ):
-    result = await db.execute(select(Employee).where(Employee.emp_id == emp_id))
+    result = await db.execute(select(Employee).where(
+        Employee.company_id == current_user.company_id,
+        Employee.emp_id == emp_id
+    ))
     employee = result.scalar_one_or_none()
     
     if not employee:
@@ -771,12 +795,18 @@ async def update_employee(
     trade_name = None
     site_name = None
     if employee.trade_id:
-        trade_result = await db.execute(select(Trade).where(Trade.id == employee.trade_id))
+        trade_result = await db.execute(select(Trade).where(
+            Trade.company_id == current_user.company_id,
+            Trade.id == employee.trade_id
+        ))
         trade = trade_result.scalar_one_or_none()
         trade_name = trade.name if trade else None
     
     if employee.current_site_id:
-        site_result = await db.execute(select(Site).where(Site.id == employee.current_site_id))
+        site_result = await db.execute(select(Site).where(
+            Site.company_id == current_user.company_id,
+            Site.id == employee.current_site_id
+        ))
         site = site_result.scalar_one_or_none()
         site_name = site.name if site else None
     
@@ -812,6 +842,22 @@ async def create_attendance(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role(UserRole.SUPERVISOR, UserRole.HR, UserRole.ADMIN))
 ):
+    employee_result = await db.execute(select(Employee).where(
+        Employee.company_id == current_user.company_id,
+        Employee.emp_id == attendance_data.emp_id
+    ))
+    employee = employee_result.scalar_one_or_none()
+    if not employee:
+        raise HTTPException(status_code=404, detail="Employee not found")
+
+    site_result = await db.execute(select(Site).where(
+        Site.company_id == current_user.company_id,
+        Site.id == attendance_data.site_id
+    ))
+    site = site_result.scalar_one_or_none()
+    if not site:
+        raise HTTPException(status_code=404, detail="Site not found")
+
     # Check for duplicate
     result = await db.execute(
         select(Attendance).where(
@@ -828,13 +874,6 @@ async def create_attendance(
     db.add(attendance)
     await db.commit()
     await db.refresh(attendance)
-    
-    # Fetch employee and site names
-    emp_result = await db.execute(select(Employee).where(Employee.emp_id == attendance.emp_id))
-    employee = emp_result.scalar_one_or_none()
-    
-    site_result = await db.execute(select(Site).where(Site.id == attendance.site_id))
-    site = site_result.scalar_one_or_none()
     
     return AttendanceResponse(
         id=attendance.id,
@@ -912,10 +951,12 @@ async def get_attendance(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    query = select(Attendance).options(
+    query = select(Attendance).join(
+        Employee, Attendance.emp_id == Employee.emp_id
+    ).options(
         selectinload(Attendance.employee),
         selectinload(Attendance.site)
-    )
+    ).where(Employee.company_id == current_user.company_id)
     
     filters = []
     if site_id:
@@ -964,7 +1005,10 @@ async def get_monthly_attendance_summary(
         to_date = datetime(year, month + 1, 1, tzinfo=timezone.utc)
     
     # Get all employees
-    emp_query = select(Employee).where(Employee.status == EmployeeStatus.ACTIVE)
+    emp_query = select(Employee).where(
+        Employee.company_id == current_user.company_id,
+        Employee.status == EmployeeStatus.ACTIVE
+    )
     if site_id:
         emp_query = emp_query.where(Employee.current_site_id == site_id)
     
@@ -1021,6 +1065,20 @@ async def create_ot_advance(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role(UserRole.SUPERVISOR, UserRole.HR, UserRole.ADMIN))
 ):
+    employee_result = await db.execute(select(Employee).where(
+        Employee.company_id == current_user.company_id,
+        Employee.emp_id == data.emp_id
+    ))
+    if not employee_result.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Employee not found")
+
+    site_result = await db.execute(select(Site).where(
+        Site.company_id == current_user.company_id,
+        Site.id == data.site_id
+    ))
+    if not site_result.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Site not found")
+
     ot_advance = OTAdvance(**data.model_dump(), created_by=current_user.id)
     db.add(ot_advance)
     await db.commit()
@@ -1050,7 +1108,9 @@ async def get_ot_advance(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    query = select(OTAdvance).options(selectinload(OTAdvance.employee))
+    query = select(OTAdvance).join(
+        Employee, OTAdvance.emp_id == Employee.emp_id
+    ).options(selectinload(OTAdvance.employee)).where(Employee.company_id == current_user.company_id)
     
     filters = []
     if emp_id:
@@ -1089,8 +1149,22 @@ async def create_salary_structure(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role(UserRole.HR, UserRole.ADMIN))
 ):
+    employee_result = await db.execute(select(Employee).where(
+        Employee.company_id == current_user.company_id,
+        Employee.emp_id == data.emp_id
+    ))
+    if not employee_result.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Employee not found")
+
     # Check if already exists
-    result = await db.execute(select(SalaryStructure).where(SalaryStructure.emp_id == data.emp_id))
+    result = await db.execute(
+        select(SalaryStructure)
+        .join(Employee, SalaryStructure.emp_id == Employee.emp_id)
+        .where(
+            Employee.company_id == current_user.company_id,
+            SalaryStructure.emp_id == data.emp_id
+        )
+    )
     if result.scalar_one_or_none():
         raise HTTPException(status_code=400, detail="Salary structure already exists for this employee")
     
@@ -1121,7 +1195,14 @@ async def get_salary_structure(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    result = await db.execute(select(SalaryStructure).where(SalaryStructure.emp_id == emp_id))
+    result = await db.execute(
+        select(SalaryStructure)
+        .join(Employee, SalaryStructure.emp_id == Employee.emp_id)
+        .where(
+            Employee.company_id == current_user.company_id,
+            SalaryStructure.emp_id == emp_id
+        )
+    )
     salary_structure = result.scalar_one_or_none()
     
     if not salary_structure:
@@ -1150,7 +1231,14 @@ async def update_salary_structure(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role(UserRole.HR, UserRole.ADMIN))
 ):
-    result = await db.execute(select(SalaryStructure).where(SalaryStructure.emp_id == emp_id))
+    result = await db.execute(
+        select(SalaryStructure)
+        .join(Employee, SalaryStructure.emp_id == Employee.emp_id)
+        .where(
+            Employee.company_id == current_user.company_id,
+            SalaryStructure.emp_id == emp_id
+        )
+    )
     salary_structure = result.scalar_one_or_none()
     
     if not salary_structure:
@@ -1276,11 +1364,17 @@ async def generate_payroll(
     # Get employees to process
     if data.employee_ids:
         result = await db.execute(
-            select(Employee).where(Employee.emp_id.in_(data.employee_ids))
+            select(Employee).where(
+                Employee.company_id == current_user.company_id,
+                Employee.emp_id.in_(data.employee_ids)
+            )
         )
     else:
         result = await db.execute(
-            select(Employee).where(Employee.status == EmployeeStatus.ACTIVE)
+            select(Employee).where(
+                Employee.company_id == current_user.company_id,
+                Employee.status == EmployeeStatus.ACTIVE
+            )
         )
     
     employees = result.scalars().all()
@@ -1398,8 +1492,14 @@ async def get_payroll(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    query = select(Payroll).options(selectinload(Payroll.employee)).where(
-        and_(Payroll.month == month, Payroll.year == year)
+    query = select(Payroll).join(
+        Employee, Payroll.emp_id == Employee.emp_id
+    ).options(selectinload(Payroll.employee)).where(
+        and_(
+            Employee.company_id == current_user.company_id,
+            Payroll.month == month,
+            Payroll.year == year
+        )
     )
     
     if status:
@@ -1449,7 +1549,15 @@ async def approve_payroll(
     success_count = 0
     
     for payroll_id in data.payroll_ids:
-        result = await db.execute(select(Payroll).where(Payroll.id == payroll_id))
+        result = await db.execute(
+            select(Payroll)
+            .options(selectinload(Payroll.employee))
+            .join(Employee, Payroll.emp_id == Employee.emp_id)
+            .where(
+                Payroll.id == payroll_id,
+                Employee.company_id == current_user.company_id
+            )
+        )
         payroll = result.scalar_one_or_none()
         
         if not payroll:
@@ -1491,13 +1599,19 @@ async def get_dashboard_stats(
 ):
     # Total active employees
     emp_result = await db.execute(
-        select(func.count(Employee.emp_id)).where(Employee.status == EmployeeStatus.ACTIVE)
+        select(func.count(Employee.emp_id)).where(
+            Employee.company_id == current_user.company_id,
+            Employee.status == EmployeeStatus.ACTIVE
+        )
     )
     total_active_employees = emp_result.scalar() or 0
     
     # Total sites
     site_result = await db.execute(
-        select(func.count(Site.id)).where(Site.is_active == True)
+        select(func.count(Site.id)).where(
+            Site.company_id == current_user.company_id,
+            Site.is_active.is_(True)
+        )
     )
     total_sites = site_result.scalar() or 0
     
@@ -1506,13 +1620,21 @@ async def get_dashboard_stats(
     from_date = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
     
     att_result = await db.execute(
-        select(func.count(Attendance.id)).where(Attendance.date >= from_date)
+        select(func.count(Attendance.id))
+        .join(Employee, Attendance.emp_id == Employee.emp_id)
+        .where(
+            Employee.company_id == current_user.company_id,
+            Attendance.date >= from_date
+        )
     )
     attendance_count = att_result.scalar() or 0
     
     # Pending payroll
     payroll_result = await db.execute(
-        select(func.count(Payroll.id)).where(
+        select(func.count(Payroll.id))
+        .join(Employee, Payroll.emp_id == Employee.emp_id)
+        .where(
+            Employee.company_id == current_user.company_id,
             or_(
                 Payroll.status == PayrollStatus.PENDING_HR,
                 Payroll.status == PayrollStatus.PENDING_ACCOUNTS
@@ -1523,8 +1645,11 @@ async def get_dashboard_stats(
     
     # Current month payroll cost
     cost_result = await db.execute(
-        select(func.sum(Payroll.net_pay)).where(
+        select(func.sum(Payroll.net_pay))
+        .join(Employee, Payroll.emp_id == Employee.emp_id)
+        .where(
             and_(
+                Employee.company_id == current_user.company_id,
                 Payroll.month == now.month,
                 Payroll.year == now.year
             )
@@ -1539,7 +1664,12 @@ async def get_dashboard_stats(
             func.count(Employee.emp_id)
         )
         .join(Employee, Employee.current_site_id == Site.id, isouter=True)
-        .where(and_(Site.is_active == True, Employee.status == EmployeeStatus.ACTIVE))
+        .where(and_(
+            Site.company_id == current_user.company_id,
+            Site.is_active.is_(True),
+            Employee.company_id == current_user.company_id,
+            Employee.status == EmployeeStatus.ACTIVE
+        ))
         .group_by(Site.name)
     )
     site_wise_count = [{"site_name": row[0], "count": row[1]} for row in site_count_result.all()]
@@ -1579,9 +1709,6 @@ async def whatsapp_webhook(
 ):
     """Receive WhatsApp messages for attendance, OT, advance"""
     try:
-        # Extract phone number
-        phone_number = From.replace('whatsapp:', '')
-        
         # Find supervisor user by phone number (assuming mobile stored in user table)
         # For now, we'll use a simple approach - supervisor sends their email first
         # Format: "LOGIN email@company.com" to register their WhatsApp number
@@ -1719,7 +1846,7 @@ async def create_subscription_order(
 ):
     """Create Razorpay order for subscription payment"""
     try:
-        plan_config = PLAN_PRICING.get(order_data.plan.value)
+        plan_config = PLAN_PRICING.get(order_data.plan.name)
         
         if not plan_config:
             raise HTTPException(status_code=400, detail="Invalid plan")
@@ -1788,7 +1915,7 @@ async def verify_subscription_payment(
         # Update company subscription
         now = datetime.now(timezone.utc)
         company.subscription_status = 'active'
-        company.plan = SubscriptionPlan(plan_name)
+        company.plan = SubscriptionPlan[plan_name]
         company.max_employees = PLAN_PRICING[plan_name]['max_employees']
         company.current_period_start = now
         company.current_period_end = now + timedelta(days=30)
@@ -1802,7 +1929,7 @@ async def verify_subscription_payment(
             "status": "success",
             "message": f"Subscription activated for {plan_name} plan",
             "company_id": company.id,
-            "plan": plan_name,
+            "plan": company.plan.value,
             "next_billing_date": company.next_billing_date.isoformat()
         }
     
@@ -1821,25 +1948,25 @@ async def razorpay_webhook(
         
         if event == 'payment.captured':
             # Payment successful
-            payment = payload.get('payment', {}).get('entity', {})
+            _payment = payload.get('payment', {}).get('entity', {})
             # Update company subscription status
             pass
         
         elif event == 'payment.failed':
             # Payment failed
-            payment = payload.get('payment', {}).get('entity', {})
+            _payment = payload.get('payment', {}).get('entity', {})
             # Notify company about failed payment
             pass
         
         elif event == 'subscription.charged':
             # Subscription renewal successful
-            subscription = payload.get('subscription', {}).get('entity', {})
+            _subscription = payload.get('subscription', {}).get('entity', {})
             # Extend subscription period
             pass
         
         elif event == 'subscription.cancelled':
             # Subscription cancelled
-            subscription = payload.get('subscription', {}).get('entity', {})
+            _subscription = payload.get('subscription', {}).get('entity', {})
             # Mark company as cancelled
             pass
         

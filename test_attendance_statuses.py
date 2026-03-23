@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 def test_attendance_statuses():
     """Test the new HalfDay and Leave attendance statuses"""
     
-    base_url = "https://payroll-hvac-india.preview.emergentagent.com"
+    base_url = "https://labor-mgmt-preview.preview.emergentagent.com"
     
     # Login first
     login_response = requests.post(f"{base_url}/api/auth/login", json={
