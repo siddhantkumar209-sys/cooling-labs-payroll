@@ -59,9 +59,6 @@ class TokenResponse(BaseModel):
     token_type: str
     user: UserResponse
 
-    company_id: str
-    company_name: str
-
 # Company Models
 class CompanySignup(BaseModel):
     company_name: str
