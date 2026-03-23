@@ -46,6 +46,16 @@ Build a production-ready internal Payroll & Labour Management System for an HVAC
   - parser test panel
   - command reference
 
+### Reports & Excel Export
+- Reports page now supports three live Excel exports:
+  - Employee Master Report
+  - Attendance Report
+  - Payroll Summary
+- Exports now download real `.xlsx` files from backend APIs using live database data
+- Attendance and Payroll reports use selected month/year from the Reports page
+- Frontend export flow now includes loading states, blob download handling, and success/error toasts
+- Sidebar identity card now shows actual logged-in user full name, email, company name, and role for clearer company context
+
 ### Multi-Tenant Isolation Fixes
 - Fixed signup blocker caused by legacy global unique trade-name index
 - Added company-aware filtering for key APIs used in dashboard and payroll flows
@@ -58,6 +68,7 @@ Build a production-ready internal Payroll & Labour Management System for an HVAC
 - Company dashboard UI + isolated stats: WORKING
 - WhatsApp Attendance UI: WORKING
 - Payroll page + company-isolated payroll data: WORKING
+- Reports page + Excel exports: WORKING
 - Razorpay checkout: NOT LIVE IN PREVIEW (credentials not configured; user asked to skip for now)
 - Twilio/WhatsApp live messaging: NOT LIVE IN PREVIEW (UI available; preview logs are DUMMY / operator-facing)
 
@@ -65,7 +76,9 @@ Build a production-ready internal Payroll & Labour Management System for an HVAC
 - Self-tested with curl for signup, login, subscription status, dashboard stats, payroll isolation
 - Preview smoke-tested with browser screenshots for company dashboard and WhatsApp page
 - Testing agent report: `/app/test_reports/iteration_3.json`
+- Testing agent report: `/app/test_reports/iteration_4.json`
 - Result: auth, dashboard, WhatsApp UI, payroll, and tenant isolation passed
+- Result: reports/export flow passed with real downloads, valid workbook structure, and identity label verification
 
 ## Prioritized Backlog
 
