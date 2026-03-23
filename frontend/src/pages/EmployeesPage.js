@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import api from '../utils/api';
-import { formatDate } from '../utils/helpers';
+import { formatDate, formatCurrency } from '../utils/helpers';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
@@ -8,8 +8,9 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import { Badge } from '../components/ui/badge';
+import { Checkbox } from '../components/ui/checkbox';
 import { toast } from 'sonner';
-import { Plus, MagnifyingGlass, PencilSimple } from '@phosphor-icons/react';
+import { Plus, MagnifyingGlass, PencilSimple, CurrencyInr } from '@phosphor-icons/react';
 
 export default function EmployeesPage() {
   const [employees, setEmployees] = useState([]);
@@ -17,9 +18,11 @@ export default function EmployeesPage() {
   const [sites, setSites] = useState([]);
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [salaryDialogOpen, setSalaryDialogOpen] = useState(false);
   const [editMode, setEditMode] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [selectedEmpId, setSelectedEmpId] = useState('');
   
   const [formData, setFormData] = useState({
     emp_id: '',
@@ -36,6 +39,18 @@ export default function EmployeesPage() {
     current_site_id: '',
     status: 'Active',
     date_of_joining: new Date().toISOString().split('T')[0],
+  });
+
+  const [salaryData, setSalaryData] = useState({
+    basic: 0,
+    vda: 0,
+    hra: 0,
+    special_allowance: 0,
+    telephone_allowance: 0,
+    other_allowance: 0,
+    conveyance: 0,
+    pf_applicable: true,
+    esi_applicable: true,
   });
 
   useEffect(() => {
@@ -130,6 +145,52 @@ export default function EmployeesPage() {
     });
     setEditMode(false);
   };
+
+
+  const handleSalaryStructure = async (empId) => {
+    setSelectedEmpId(empId);
+    try {
+      const response = await api.get(`/salary-structure/${empId}`);
+      setSalaryData(response.data);
+    } catch (error) {
+      // No salary structure exists yet, use defaults
+      setSalaryData({
+        basic: 0,
+        vda: 0,
+        hra: 0,
+        special_allowance: 0,
+        telephone_allowance: 0,
+        other_allowance: 0,
+        conveyance: 0,
+        pf_applicable: true,
+        esi_applicable: true,
+      });
+    }
+    setSalaryDialogOpen(true);
+  };
+
+  const handleSalarySave = async () => {
+    try {
+      const payload = { ...salaryData, emp_id: selectedEmpId };
+      await api.post('/salary-structure', payload);
+      toast.success('Salary structure saved successfully');
+      setSalaryDialogOpen(false);
+    } catch (error) {
+      if (error.response?.status === 400) {
+        // Already exists, try update
+        try {
+          await api.put(`/salary-structure/${selectedEmpId}`, salaryData);
+          toast.success('Salary structure updated successfully');
+          setSalaryDialogOpen(false);
+        } catch (updateError) {
+          toast.error('Failed to update salary structure');
+        }
+      } else {
+        toast.error('Failed to save salary structure');
+      }
+    }
+  };
+
 
   const filteredEmployees = employees.filter(emp => {
     const matchesSearch = emp.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
@@ -377,15 +438,28 @@ export default function EmployeesPage() {
                       </Badge>
                     </TableCell>
                     <TableCell>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => handleEdit(employee)}
-                        className="text-[#0A192F] hover:bg-[#0A192F]/10"
-                        data-testid={`edit-employee-${employee.emp_id}`}
-                      >
-                        <PencilSimple size={18} weight="bold" />
-                      </Button>
+                      <div className="flex gap-1">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleEdit(employee)}
+                          className="text-[#0A192F] hover:bg-[#0A192F]/10"
+                          data-testid={`edit-employee-${employee.emp_id}`}
+                          title="Edit Employee"
+                        >
+                          <PencilSimple size={18} weight="bold" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleSalaryStructure(employee.emp_id)}
+                          className="text-[#FF5A00] hover:bg-[#FF5A00]/10"
+                          data-testid={`salary-employee-${employee.emp_id}`}
+                          title="Salary Structure"
+                        >
+                          <CurrencyInr size={18} weight="bold" />
+                        </Button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))
@@ -394,6 +468,122 @@ export default function EmployeesPage() {
           </Table>
         </div>
       </div>
+      
+      {/* Salary Structure Dialog */}
+      <Dialog open={salaryDialogOpen} onOpenChange={setSalaryDialogOpen}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Salary Structure - {selectedEmpId}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <Label htmlFor="basic">Basic *</Label>
+                <Input
+                  id="basic"
+                  type="number"
+                  value={salaryData.basic}
+                  onChange={(e) => setSalaryData({ ...salaryData, basic: parseFloat(e.target.value) || 0 })}
+                  data-testid="salary-basic-input"
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="vda">VDA</Label>
+                <Input
+                  id="vda"
+                  type="number"
+                  value={salaryData.vda}
+                  onChange={(e) => setSalaryData({ ...salaryData, vda: parseFloat(e.target.value) || 0 })}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="hra">HRA</Label>
+                <Input
+                  id="hra"
+                  type="number"
+                  value={salaryData.hra}
+                  onChange={(e) => setSalaryData({ ...salaryData, hra: parseFloat(e.target.value) || 0 })}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="special_allowance">Special Allowance</Label>
+                <Input
+                  id="special_allowance"
+                  type="number"
+                  value={salaryData.special_allowance}
+                  onChange={(e) => setSalaryData({ ...salaryData, special_allowance: parseFloat(e.target.value) || 0 })}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="telephone_allowance">Telephone Allowance</Label>
+                <Input
+                  id="telephone_allowance"
+                  type="number"
+                  value={salaryData.telephone_allowance}
+                  onChange={(e) => setSalaryData({ ...salaryData, telephone_allowance: parseFloat(e.target.value) || 0 })}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="other_allowance">Other Allowance</Label>
+                <Input
+                  id="other_allowance"
+                  type="number"
+                  value={salaryData.other_allowance}
+                  onChange={(e) => setSalaryData({ ...salaryData, other_allowance: parseFloat(e.target.value) || 0 })}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="conveyance">Conveyance</Label>
+                <Input
+                  id="conveyance"
+                  type="number"
+                  value={salaryData.conveyance}
+                  onChange={(e) => setSalaryData({ ...salaryData, conveyance: parseFloat(e.target.value) || 0 })}
+                />
+              </div>
+            </div>
+            
+            <div className="flex gap-4 pt-4 border-t">
+              <div className="flex items-center space-x-2">
+                <Checkbox
+                  id="pf_applicable"
+                  checked={salaryData.pf_applicable}
+                  onCheckedChange={(checked) => setSalaryData({ ...salaryData, pf_applicable: checked })}
+                />
+                <Label htmlFor="pf_applicable" className="cursor-pointer">PF Applicable</Label>
+              </div>
+              <div className="flex items-center space-x-2">
+                <Checkbox
+                  id="esi_applicable"
+                  checked={salaryData.esi_applicable}
+                  onCheckedChange={(checked) => setSalaryData({ ...salaryData, esi_applicable: checked })}
+                />
+                <Label htmlFor="esi_applicable" className="cursor-pointer">ESI Applicable</Label>
+              </div>
+            </div>
+
+            <div className="bg-[#F7F8F9] p-4 rounded-md border border-[#E2E8F0]">
+              <p className="text-sm font-semibold text-[#0B0C10] mb-2">Total CTC (Monthly)</p>
+              <p className="text-2xl font-bold text-[#0A192F] tabular-nums">
+                {formatCurrency(
+                  salaryData.basic + salaryData.vda + salaryData.hra + 
+                  salaryData.special_allowance + salaryData.telephone_allowance + 
+                  salaryData.other_allowance + salaryData.conveyance
+                )}
+              </p>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-4">
+              <Button type="button" variant="outline" onClick={() => setSalaryDialogOpen(false)}>
+                Cancel
+              </Button>
+              <Button onClick={handleSalarySave} className="bg-[#0A192F] hover:bg-[#112240]" data-testid="save-salary-button">
+                Save Salary Structure
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -218,6 +218,8 @@ export default function AttendancePage() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="Present">Present</SelectItem>
+                  <SelectItem value="HalfDay">Half Day</SelectItem>
+                  <SelectItem value="Leave">Leave</SelectItem>
                   <SelectItem value="Absent">Absent</SelectItem>
                   <SelectItem value="WO">Week Off</SelectItem>
                   <SelectItem value="Holiday">Holiday</SelectItem>
@@ -293,6 +295,8 @@ export default function AttendancePage() {
                             </SelectTrigger>
                             <SelectContent>
                               <SelectItem value="Present">Present</SelectItem>
+                              <SelectItem value="HalfDay">Half Day</SelectItem>
+                              <SelectItem value="Leave">Leave</SelectItem>
                               <SelectItem value="Absent">Absent</SelectItem>
                               <SelectItem value="WO">Week Off</SelectItem>
                               <SelectItem value="Holiday">Holiday</SelectItem>

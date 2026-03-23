@@ -221,7 +221,7 @@ class PayrollAPITester:
                 )
 
     def test_attendance(self):
-        """Test attendance endpoints"""
+        """Test attendance endpoints with new HalfDay and Leave statuses"""
         print("\n📅 Testing Attendance...")
         
         # Get attendance records
@@ -234,6 +234,95 @@ class PayrollAPITester:
         
         if success:
             print(f"📊 Found {len(attendance_data)} attendance records")
+            
+            # Test creating attendance with new statuses
+            # First get an employee and site for testing
+            emp_success, emp_data = self.run_test(
+                "Get Employees for Attendance Test",
+                "GET",
+                "employees",
+                200
+            )
+            
+            site_success, site_data = self.run_test(
+                "Get Sites for Attendance Test", 
+                "GET",
+                "sites",
+                200
+            )
+            
+            if emp_success and site_success and len(emp_data) > 0 and len(site_data) > 0:
+                emp_id = emp_data[0]['emp_id']
+                site_id = site_data[0]['id']
+                test_date = datetime.now().strftime('%Y-%m-%d')
+                
+                # Test Present status
+                present_attendance = {
+                    "emp_id": emp_id,
+                    "site_id": site_id,
+                    "date": f"{test_date}T09:00:00Z",
+                    "status": "Present"
+                }
+                
+                self.run_test(
+                    "Create Present Attendance",
+                    "POST",
+                    "attendance",
+                    200,
+                    data=present_attendance
+                )
+                
+                # Test HalfDay status (new feature)
+                halfday_date = (datetime.now() + timedelta(days=1)).strftime('%Y-%m-%d')
+                halfday_attendance = {
+                    "emp_id": emp_id,
+                    "site_id": site_id,
+                    "date": f"{halfday_date}T09:00:00Z",
+                    "status": "HalfDay"  # Use the Python enum value
+                }
+                
+                self.run_test(
+                    "Create HalfDay Attendance (New Feature)",
+                    "POST",
+                    "attendance",
+                    200,
+                    data=halfday_attendance
+                )
+                
+                # Test Leave status (new feature)
+                leave_date = (datetime.now() + timedelta(days=2)).strftime('%Y-%m-%d')
+                leave_attendance = {
+                    "emp_id": emp_id,
+                    "site_id": site_id,
+                    "date": f"{leave_date}T09:00:00Z",
+                    "status": "Leave"  # Use the Python enum value
+                }
+                
+                self.run_test(
+                    "Create Leave Attendance (New Feature)",
+                    "POST",
+                    "attendance",
+                    200,
+                    data=leave_attendance
+                )
+                
+                # Test bulk attendance with new statuses
+                bulk_date = (datetime.now() + timedelta(days=3)).strftime('%Y-%m-%d')
+                bulk_attendance = {
+                    "site_id": site_id,
+                    "date": f"{bulk_date}T09:00:00Z",
+                    "entries": [
+                        {"emp_id": emp_id, "status": "HalfDay"},  # Use the Python enum value
+                    ]
+                }
+                
+                self.run_test(
+                    "Create Bulk Attendance with HalfDay",
+                    "POST",
+                    "attendance/bulk",
+                    200,
+                    data=bulk_attendance
+                )
 
     def test_ot_advance(self):
         """Test OT & Advance endpoints"""
@@ -265,8 +354,96 @@ class PayrollAPITester:
         if success:
             print(f"📈 Dashboard stats: {stats_data}")
 
+    def test_salary_structure(self):
+        """Test salary structure endpoints with PF/ESI flags"""
+        print("\n💰 Testing Salary Structure...")
+        
+        # Get employees first
+        emp_success, emp_data = self.run_test(
+            "Get Employees for Salary Test",
+            "GET", 
+            "employees",
+            200
+        )
+        
+        if emp_success and len(emp_data) > 0:
+            emp_id = emp_data[0]['emp_id']
+            
+            # Test creating salary structure with PF/ESI flags (new feature)
+            salary_data = {
+                "emp_id": emp_id,
+                "basic": 15000.0,
+                "vda": 2000.0,
+                "hra": 3000.0,
+                "special_allowance": 1000.0,
+                "telephone_allowance": 500.0,
+                "other_allowance": 500.0,
+                "conveyance": 1000.0,
+                "pf_applicable": True,
+                "esi_applicable": True
+            }
+            
+            create_success, create_response = self.run_test(
+                "Create Salary Structure with PF/ESI Flags",
+                "POST",
+                "salary-structure",
+                200,
+                data=salary_data
+            )
+            
+            if create_success:
+                # Test get salary structure
+                self.run_test(
+                    "Get Salary Structure",
+                    "GET",
+                    f"salary-structure/{emp_id}",
+                    200
+                )
+                
+                # Test update salary structure with different PF/ESI flags
+                update_data = {
+                    "emp_id": emp_id,
+                    "basic": 18000.0,
+                    "vda": 2500.0,
+                    "hra": 3500.0,
+                    "special_allowance": 1200.0,
+                    "telephone_allowance": 600.0,
+                    "other_allowance": 600.0,
+                    "conveyance": 1200.0,
+                    "pf_applicable": False,  # Test PF not applicable
+                    "esi_applicable": True
+                }
+                
+                self.run_test(
+                    "Update Salary Structure (PF Not Applicable)",
+                    "PUT",
+                    f"salary-structure/{emp_id}",
+                    200,
+                    data=update_data
+                )
+
+    def test_monthly_attendance_summary(self):
+        """Test monthly attendance summary API (new feature)"""
+        print("\n📊 Testing Monthly Attendance Summary...")
+        
+        current_date = datetime.now()
+        
+        # Test monthly attendance summary endpoint
+        success, summary_data = self.run_test(
+            "Get Monthly Attendance Summary",
+            "GET",
+            f"attendance/monthly-summary?month={current_date.month}&year={current_date.year}",
+            200
+        )
+        
+        if success:
+            print(f"📈 Monthly summary for {len(summary_data)} employees")
+            if len(summary_data) > 0:
+                sample = summary_data[0]
+                print(f"📋 Sample summary: {sample}")
+
     def test_payroll(self):
-        """Test payroll endpoints"""
+        """Test payroll endpoints with improved calculation"""
         print("\n💼 Testing Payroll...")
         
         # Get payroll records for current month
@@ -281,6 +458,50 @@ class PayrollAPITester:
         
         if success:
             print(f"📊 Found {len(payroll_data)} payroll records")
+            
+            # Test payroll generation (should validate attendance exists)
+            generate_data = {
+                "month": current_date.month,
+                "year": current_date.year
+            }
+            
+            generate_success, generate_response = self.run_test(
+                "Generate Payroll (with Attendance Validation)",
+                "POST",
+                "payroll/generate",
+                200,
+                data=generate_data
+            )
+            
+            if generate_success:
+                print(f"💼 Payroll generation result: {generate_response}")
+                
+                # Test payroll approval
+                if generate_response.get('success_count', 0) > 0:
+                    # Get the generated payroll records
+                    new_success, new_payroll_data = self.run_test(
+                        "Get Generated Payroll Records",
+                        "GET",
+                        f"payroll?month={current_date.month}&year={current_date.year}",
+                        200
+                    )
+                    
+                    if new_success and len(new_payroll_data) > 0:
+                        payroll_ids = [p['id'] for p in new_payroll_data[:1]]  # Test with first record
+                        
+                        approval_data = {
+                            "payroll_ids": payroll_ids,
+                            "action": "approve",
+                            "remarks": "Test approval"
+                        }
+                        
+                        self.run_test(
+                            "Approve Payroll Records",
+                            "POST",
+                            "payroll/approve",
+                            200,
+                            data=approval_data
+                        )
 
     def test_root_endpoint(self):
         """Test root API endpoint"""
@@ -309,7 +530,9 @@ class PayrollAPITester:
         self.test_trades()
         self.test_sites()
         self.test_employees()
+        self.test_salary_structure()  # New test for salary structure with PF/ESI flags
         self.test_attendance()
+        self.test_monthly_attendance_summary()  # New test for monthly summary API
         self.test_ot_advance()
         self.test_payroll()
         

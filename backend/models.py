@@ -22,6 +22,8 @@ class EmployeeStatus(str, enum.Enum):
 class AttendanceStatus(str, enum.Enum):
     PRESENT = "Present"
     ABSENT = "Absent"
+    HALF_DAY = "HalfDay"
+    LEAVE = "Leave"
     WO = "WO"
     HOLIDAY = "Holiday"
 
@@ -160,6 +162,8 @@ class SalaryStructure(Base):
     telephone_allowance = Column(Float, default=0.0)
     other_allowance = Column(Float, default=0.0)
     conveyance = Column(Float, default=0.0)
+    pf_applicable = Column(Boolean, default=True)
+    esi_applicable = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
     

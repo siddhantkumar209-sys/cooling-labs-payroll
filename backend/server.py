@@ -161,6 +161,17 @@ class AttendanceResponse(BaseModel):
     out_time: Optional[datetime]
     created_at: datetime
 
+class MonthlyAttendanceSummary(BaseModel):
+    emp_id: str
+    employee_name: str
+    total_present: int
+    total_half_day: int
+    total_leave: int
+    total_absent: int
+    total_wo: int
+    total_holiday: int
+    paid_days: float
+
 # OT & Advance Models
 class OTAdvanceCreate(BaseModel):
     emp_id: str
@@ -191,6 +202,8 @@ class SalaryStructureCreate(BaseModel):
     telephone_allowance: float = 0.0
     other_allowance: float = 0.0
     conveyance: float = 0.0
+    pf_applicable: bool = True
+    esi_applicable: bool = True
 
 class SalaryStructureResponse(BaseModel):
     id: str
@@ -202,6 +215,8 @@ class SalaryStructureResponse(BaseModel):
     telephone_allowance: float
     other_allowance: float
     conveyance: float
+    pf_applicable: bool
+    esi_applicable: bool
     created_at: datetime
     updated_at: datetime
 
@@ -777,6 +792,70 @@ async def get_attendance(
         created_at=att.created_at
     ) for att in attendances]
 
+
+@api_router.get("/attendance/monthly-summary", response_model=List[MonthlyAttendanceSummary])
+async def get_monthly_attendance_summary(
+    month: int,
+    year: int,
+    site_id: Optional[str] = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Get monthly attendance summary for all employees"""
+    from_date = datetime(year, month, 1, tzinfo=timezone.utc)
+    if month == 12:
+        to_date = datetime(year + 1, 1, 1, tzinfo=timezone.utc)
+    else:
+        to_date = datetime(year, month + 1, 1, tzinfo=timezone.utc)
+    
+    # Get all employees
+    emp_query = select(Employee).where(Employee.status == EmployeeStatus.ACTIVE)
+    if site_id:
+        emp_query = emp_query.where(Employee.current_site_id == site_id)
+    
+    emp_result = await db.execute(emp_query)
+    employees = emp_result.scalars().all()
+    
+    summaries = []
+    
+    for employee in employees:
+        # Get attendance for this employee
+        att_result = await db.execute(
+            select(Attendance).where(
+                and_(
+                    Attendance.emp_id == employee.emp_id,
+                    Attendance.date >= from_date,
+                    Attendance.date < to_date
+                )
+            )
+        )
+        attendances = att_result.scalars().all()
+        
+        # Count by status
+        total_present = sum(1 for a in attendances if a.status == AttendanceStatus.PRESENT)
+        total_half_day = sum(1 for a in attendances if a.status == AttendanceStatus.HALF_DAY)
+        total_leave = sum(1 for a in attendances if a.status == AttendanceStatus.LEAVE)
+        total_absent = sum(1 for a in attendances if a.status == AttendanceStatus.ABSENT)
+        total_wo = sum(1 for a in attendances if a.status == AttendanceStatus.WO)
+        total_holiday = sum(1 for a in attendances if a.status == AttendanceStatus.HOLIDAY)
+        
+        # Calculate paid days
+        paid_days = total_present + (total_half_day * 0.5) + total_leave
+        
+        summaries.append(MonthlyAttendanceSummary(
+            emp_id=employee.emp_id,
+            employee_name=employee.name,
+            total_present=total_present,
+            total_half_day=total_half_day,
+            total_leave=total_leave,
+            total_absent=total_absent,
+            total_wo=total_wo,
+            total_holiday=total_holiday,
+            paid_days=paid_days
+        ))
+    
+    return summaries
+
 # =============================================================================
 # OT & ADVANCE ENDPOINTS
 # =============================================================================
@@ -875,6 +954,8 @@ async def create_salary_structure(
         telephone_allowance=salary_structure.telephone_allowance,
         other_allowance=salary_structure.other_allowance,
         conveyance=salary_structure.conveyance,
+        pf_applicable=salary_structure.pf_applicable,
+        esi_applicable=salary_structure.esi_applicable,
         created_at=salary_structure.created_at,
         updated_at=salary_structure.updated_at
     )
@@ -901,6 +982,8 @@ async def get_salary_structure(
         telephone_allowance=salary_structure.telephone_allowance,
         other_allowance=salary_structure.other_allowance,
         conveyance=salary_structure.conveyance,
+        pf_applicable=salary_structure.pf_applicable,
+        esi_applicable=salary_structure.esi_applicable,
         created_at=salary_structure.created_at,
         updated_at=salary_structure.updated_at
     )
@@ -934,6 +1017,8 @@ async def update_salary_structure(
         telephone_allowance=salary_structure.telephone_allowance,
         other_allowance=salary_structure.other_allowance,
         conveyance=salary_structure.conveyance,
+        pf_applicable=salary_structure.pf_applicable,
+        esi_applicable=salary_structure.esi_applicable,
         created_at=salary_structure.created_at,
         updated_at=salary_structure.updated_at
     )
@@ -943,8 +1028,8 @@ async def update_salary_structure(
 # =============================================================================
 
 def calculate_payroll(salary: SalaryStructure, paid_days: float, ot_hours: float, advance: float):
-    """Calculate payroll based on rules"""
-    # Calculate earnings
+    """Calculate payroll based on rules with proper PF/ESI applicability checks"""
+    # Calculate earnings prorated by paid days
     basic_earned = (salary.basic / 30) * paid_days
     vda = (salary.vda / 30) * paid_days
     hra = (salary.hra / 30) * paid_days
@@ -961,16 +1046,19 @@ def calculate_payroll(salary: SalaryStructure, paid_days: float, ot_hours: float
     gross_earnings = (basic_earned + vda + hra + special_allowance + 
                      telephone_allowance + other_allowance + conveyance + ot_amount)
     
-    # Calculate deductions
-    # PF: 12% on min(basic, 15000)
-    pf_base = min(salary.basic, 15000)
-    pf_employee = pf_base * 0.12
-    pf_employer = pf_base * 0.12
+    # Calculate deductions based on applicability flags
+    pf_employee = 0.0
+    pf_employer = 0.0
+    if salary.pf_applicable:
+        # PF: 12% on min(basic, 15000)
+        pf_base = min(salary.basic, 15000)
+        pf_employee = pf_base * 0.12
+        pf_employer = pf_base * 0.12
     
-    # ESI: 0.75% employee, 3.25% employer if gross <= 21000
     esi_employee = 0.0
     esi_employer = 0.0
-    if gross_earnings <= 21000:
+    if salary.esi_applicable and gross_earnings <= 21000:
+        # ESI: 0.75% employee, 3.25% employer if gross <= 21000
         esi_employee = gross_earnings * 0.0075
         esi_employer = gross_earnings * 0.0325
     
@@ -1059,7 +1147,7 @@ async def generate_payroll(
                 errors.append(f"No salary structure for {employee.emp_id}")
                 continue
             
-            # Calculate paid days from attendance
+            # Calculate paid days from attendance (Present = 1, HalfDay = 0.5)
             from_date = datetime(year, month, 1, tzinfo=timezone.utc)
             if month == 12:
                 to_date = datetime(year + 1, 1, 1, tzinfo=timezone.utc)
@@ -1071,12 +1159,27 @@ async def generate_payroll(
                     and_(
                         Attendance.emp_id == employee.emp_id,
                         Attendance.date >= from_date,
-                        Attendance.date < to_date,
-                        Attendance.status == AttendanceStatus.PRESENT
+                        Attendance.date < to_date
                     )
                 )
             )
-            paid_days = len(attendance_result.scalars().all())
+            attendances = attendance_result.scalars().all()
+            
+            # Calculate paid days: Present = 1, HalfDay = 0.5, Leave = 0, Absent = 0
+            paid_days = 0.0
+            for att in attendances:
+                if att.status == AttendanceStatus.PRESENT:
+                    paid_days += 1.0
+                elif att.status == AttendanceStatus.HALF_DAY:
+                    paid_days += 0.5
+                elif att.status == AttendanceStatus.LEAVE:
+                    paid_days += 1.0  # Paid leave
+            
+            # Validation: Require at least some attendance before generating payroll
+            if paid_days == 0 and len(attendances) == 0:
+                error_count += 1
+                errors.append(f"No attendance records for {employee.emp_id} in {month}/{year}")
+                continue
             
             # Get OT hours and advances
             ot_result = await db.execute(
