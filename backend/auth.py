@@ -46,12 +46,13 @@ async def get_current_user(
         token = credentials.credentials
         payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
         user_id: str = payload.get("sub")
-        if user_id is None:
+        company_id: str = payload.get("company_id")  # Extract company_id from token
+        if user_id is None or company_id is None:
             raise credentials_exception
     except JWTError:
         raise credentials_exception
     
-    result = await db.execute(select(User).where(User.id == user_id))
+    result = await db.execute(select(User).where(User.id == user_id, User.company_id == company_id))
     user = result.scalar_one_or_none()
     
     if user is None:

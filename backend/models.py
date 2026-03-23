@@ -8,6 +8,12 @@ import enum
 def generate_uuid():
     return str(uuid.uuid4())
 
+class SubscriptionPlan(str, enum.Enum):
+    FREE = "Free"
+    BASIC = "Basic"
+    PROFESSIONAL = "Professional"
+    ENTERPRISE = "Enterprise"
+
 class UserRole(str, enum.Enum):
     ADMIN = "Admin"
     HR = "HR"
@@ -34,56 +40,97 @@ class PayrollStatus(str, enum.Enum):
     APPROVED = "Approved"
     LOCKED = "Locked"
 
+
+
+class Company(Base):
+    __tablename__ = 'companies'
+    
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    company_name = Column(String(255), nullable=False, index=True)
+    company_email = Column(String(255), unique=True, nullable=False, index=True)
+    plan = Column(SQLEnum(SubscriptionPlan), default=SubscriptionPlan.FREE, nullable=False)
+    trial_start_date = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    trial_end_date = Column(DateTime(timezone=True))
+    is_active = Column(Boolean, default=True)
+    max_employees = Column(Integer, default=5)  # Based on plan
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+    
+    users = relationship('User', back_populates='company')
+    employees = relationship('Employee', back_populates='company')
+    sites = relationship('Site', back_populates='company')
+    trades = relationship('Trade', back_populates='company')
+
 class User(Base):
     __tablename__ = 'users'
     
     id = Column(String(36), primary_key=True, default=generate_uuid)
-    email = Column(String(255), unique=True, nullable=False, index=True)
+    company_id = Column(String(36), ForeignKey('companies.id', ondelete='CASCADE'), nullable=False, index=True)
+    email = Column(String(255), nullable=False, index=True)
     password_hash = Column(String(255), nullable=False)
     full_name = Column(String(255), nullable=False)
     role = Column(SQLEnum(UserRole), nullable=False, index=True)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+    
+    company = relationship('Company', back_populates='users')
+    
+    __table_args__ = (
+        Index('idx_company_email_unique', 'company_id', 'email', unique=True),
+    )
 
 class Trade(Base):
     __tablename__ = 'trades'
     
     id = Column(String(36), primary_key=True, default=generate_uuid)
-    name = Column(String(100), unique=True, nullable=False, index=True)
+    company_id = Column(String(36), ForeignKey('companies.id', ondelete='CASCADE'), nullable=False, index=True)
+    name = Column(String(100), nullable=False, index=True)
     description = Column(String(255))
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     
+    company = relationship('Company', back_populates='trades')
     employees = relationship('Employee', back_populates='trade')
+    
+    __table_args__ = (
+        Index('idx_company_trade_unique', 'company_id', 'name', unique=True),
+    )
 
 class Site(Base):
     __tablename__ = 'sites'
     
     id = Column(String(36), primary_key=True, default=generate_uuid)
+    company_id = Column(String(36), ForeignKey('companies.id', ondelete='CASCADE'), nullable=False, index=True)
     name = Column(String(255), nullable=False, index=True)
     location = Column(String(255))
-    code = Column(String(50), unique=True)
+    code = Column(String(50))
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     
+    company = relationship('Company', back_populates='sites')
     employees = relationship('Employee', back_populates='current_site')
     attendances = relationship('Attendance', back_populates='site')
+    
+    __table_args__ = (
+        Index('idx_company_site_code_unique', 'company_id', 'code', unique=True),
+    )
 
 class Employee(Base):
     __tablename__ = 'employees'
     
     emp_id = Column(String(50), primary_key=True)
+    company_id = Column(String(36), ForeignKey('companies.id', ondelete='CASCADE'), nullable=False, index=True)
     name = Column(String(255), nullable=False, index=True)
     trade_id = Column(String(36), ForeignKey('trades.id', ondelete='SET NULL'), index=True)
     mobile = Column(String(20))
-    aadhaar = Column(String(12), unique=True)
-    pan = Column(String(10), unique=True)
+    aadhaar = Column(String(12))
+    pan = Column(String(10))
     bank_name = Column(String(255))
     bank_account = Column(String(50))
     bank_ifsc = Column(String(11))
-    uan = Column(String(12), unique=True)
-    esi_no = Column(String(17), unique=True)
+    uan = Column(String(12))
+    esi_no = Column(String(17))
     current_site_id = Column(String(36), ForeignKey('sites.id', ondelete='SET NULL'), index=True)
     status = Column(SQLEnum(EmployeeStatus), default=EmployeeStatus.ACTIVE, index=True)
     date_of_joining = Column(DateTime(timezone=True))
@@ -91,6 +138,7 @@ class Employee(Base):
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
     
+    company = relationship('Company', back_populates='employees')
     trade = relationship('Trade', back_populates='employees')
     current_site = relationship('Site', back_populates='employees')
     history = relationship('EmployeeHistory', back_populates='employee', cascade='all, delete-orphan')

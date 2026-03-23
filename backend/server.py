@@ -16,7 +16,7 @@ from models import (
     User, UserRole, Employee, EmployeeStatus, Trade, Site,
     EmployeeHistory, Attendance, AttendanceStatus, OTAdvance,
     SalaryStructure, PayrollRule, Payroll, PayrollStatus,
-    PayrollApproval, AuditLog
+    PayrollApproval, AuditLog, Company, SubscriptionPlan
 )
 from auth import (
     get_password_hash, verify_password, create_access_token,
@@ -50,12 +50,35 @@ class UserResponse(BaseModel):
     full_name: str
     role: UserRole
     is_active: bool
+    company_id: str
+    company_name: str
     created_at: datetime
 
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str
     user: UserResponse
+
+    company_id: str
+    company_name: str
+
+# Company Models
+class CompanySignup(BaseModel):
+    company_name: str
+    company_email: EmailStr
+    admin_name: str
+    admin_email: EmailStr
+    admin_password: str
+
+class CompanyResponse(BaseModel):
+    id: str
+    company_name: str
+    company_email: str
+    plan: SubscriptionPlan
+    is_active: bool
+    max_employees: int
+    trial_end_date: Optional[datetime]
+
 
 # Trade Models
 class TradeCreate(BaseModel):
@@ -270,8 +293,122 @@ class DashboardStats(BaseModel):
     site_wise_count: List[dict]
 
 # =============================================================================
+
+
+# =============================================================================
+# MULTI-TENANT HELPER FUNCTIONS
+# =============================================================================
+
+async def check_employee_limit(company_id: str, db: AsyncSession) -> bool:
+    """Check if company has reached max employee limit"""
+    result = await db.execute(select(Company).where(Company.id == company_id))
+    company = result.scalar_one_or_none()
+    
+    if not company:
+        return False
+    
+    # Count active employees
+    count_result = await db.execute(
+        select(func.count(Employee.emp_id)).where(
+            Employee.company_id == company_id,
+            Employee.status == EmployeeStatus.ACTIVE
+        )
+    )
+    current_count = count_result.scalar() or 0
+    
+    return current_count < company.max_employees
+
+async def check_subscription_active(company_id: str, db: AsyncSession) -> bool:
+    """Check if company subscription is active"""
+    result = await db.execute(select(Company).where(Company.id == company_id))
+    company = result.scalar_one_or_none()
+    
+    if not company or not company.is_active:
+        return False
+    
+    # Check trial expiry for free plan
+    if company.plan == SubscriptionPlan.FREE and company.trial_end_date:
+        return datetime.now(timezone.utc) <= company.trial_end_date
+    
+    return True
+
 # AUTH ENDPOINTS
 # =============================================================================
+
+
+@api_router.post("/auth/signup", response_model=TokenResponse)
+async def company_signup(signup_data: CompanySignup, db: AsyncSession = Depends(get_db)):
+    """Create new company with admin user (SaaS signup)"""
+    # Check if company email already exists
+    result = await db.execute(select(Company).where(Company.company_email == signup_data.company_email))
+    if result.scalar_one_or_none():
+        raise HTTPException(status_code=400, detail="Company email already registered")
+    
+    # Create company with 7-day trial
+    trial_end = datetime.now(timezone.utc) + timedelta(days=7)
+    company = Company(
+        company_name=signup_data.company_name,
+        company_email=signup_data.company_email,
+        plan=SubscriptionPlan.FREE,
+        trial_start_date=datetime.now(timezone.utc),
+        trial_end_date=trial_end,
+        is_active=True,
+        max_employees=5  # Free plan limit
+    )
+    db.add(company)
+    await db.flush()
+    
+    # Check if admin email already exists in this company
+    result = await db.execute(select(User).where(
+        User.company_id == company.id,
+        User.email == signup_data.admin_email
+    ))
+    if result.scalar_one_or_none():
+        raise HTTPException(status_code=400, detail="Admin email already exists in this company")
+    
+    # Create admin user
+    admin_user = User(
+        company_id=company.id,
+        email=signup_data.admin_email,
+        password_hash=get_password_hash(signup_data.admin_password),
+        full_name=signup_data.admin_name,
+        role=UserRole.ADMIN,
+        is_active=True
+    )
+    db.add(admin_user)
+    
+    # Create default trades for the company
+    default_trades = ["Fitter", "Welder", "Helper", "Technician", "Supervisor", "Electrician", "Plumber", "Rigger"]
+    for trade_name in default_trades:
+        trade = Trade(
+            company_id=company.id,
+            name=trade_name,
+            description=f"{trade_name} role"
+        )
+        db.add(trade)
+    
+    await db.commit()
+    await db.refresh(admin_user)
+    await db.refresh(company)
+    
+    # Generate token with company_id
+    access_token = create_access_token(data={"sub": admin_user.id, "company_id": company.id})
+    
+    return TokenResponse(
+        access_token=access_token,
+        token_type="bearer",
+        user=UserResponse(
+            id=admin_user.id,
+            email=admin_user.email,
+            full_name=admin_user.full_name,
+            role=admin_user.role,
+            is_active=admin_user.is_active,
+            company_id=company.id,
+            company_name=company.company_name,
+            created_at=admin_user.created_at
+        )
+    )
+
 
 @api_router.post("/auth/register", response_model=UserResponse)
 async def register_user(user_data: UserRegister, db: AsyncSession = Depends(get_db)):
@@ -301,7 +438,9 @@ async def register_user(user_data: UserRegister, db: AsyncSession = Depends(get_
 
 @api_router.post("/auth/login", response_model=TokenResponse)
 async def login(credentials: UserLogin, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(User).where(User.email == credentials.email))
+    result = await db.execute(
+        select(User).options(selectinload(User.company)).where(User.email == credentials.email)
+    )
     user = result.scalar_one_or_none()
     
     if not user or not verify_password(credentials.password, user.password_hash):
@@ -313,7 +452,15 @@ async def login(credentials: UserLogin, db: AsyncSession = Depends(get_db)):
     if not user.is_active:
         raise HTTPException(status_code=400, detail="User account is inactive")
     
-    access_token = create_access_token(data={"sub": user.id})
+    if not user.company.is_active:
+        raise HTTPException(status_code=400, detail="Company account is inactive")
+    
+    # Check if trial has expired for free plan
+    if user.company.plan == SubscriptionPlan.FREE and user.company.trial_end_date:
+        if datetime.now(timezone.utc) > user.company.trial_end_date:
+            raise HTTPException(status_code=403, detail="Trial period has expired. Please upgrade your plan.")
+    
+    access_token = create_access_token(data={"sub": user.id, "company_id": user.company_id})
     
     return TokenResponse(
         access_token=access_token,
@@ -324,18 +471,29 @@ async def login(credentials: UserLogin, db: AsyncSession = Depends(get_db)):
             full_name=user.full_name,
             role=user.role,
             is_active=user.is_active,
+            company_id=user.company_id,
+            company_name=user.company.company_name,
             created_at=user.created_at
         )
     )
 
 @api_router.get("/auth/me", response_model=UserResponse)
-async def get_current_user_info(current_user: User = Depends(get_current_user)):
+async def get_current_user_info(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    # Fetch company info
+    result = await db.execute(select(Company).where(Company.id == current_user.company_id))
+    company = result.scalar_one_or_none()
+    
     return UserResponse(
         id=current_user.id,
         email=current_user.email,
         full_name=current_user.full_name,
         role=current_user.role,
         is_active=current_user.is_active,
+        company_id=current_user.company_id,
+        company_name=company.company_name if company else "",
         created_at=current_user.created_at
     )
 
