@@ -605,6 +605,24 @@ async def create_employee(
     ))
     if result.scalar_one_or_none():
         raise HTTPException(status_code=400, detail="Employee ID already exists")
+
+    if employee_data.trade_id:
+        trade_result = await db.execute(select(Trade).where(
+            Trade.company_id == current_user.company_id,
+            Trade.id == employee_data.trade_id,
+            Trade.is_active.is_(True)
+        ))
+        if not trade_result.scalar_one_or_none():
+            raise HTTPException(status_code=404, detail="Trade not found")
+
+    if employee_data.current_site_id:
+        site_result = await db.execute(select(Site).where(
+            Site.company_id == current_user.company_id,
+            Site.id == employee_data.current_site_id,
+            Site.is_active.is_(True)
+        ))
+        if not site_result.scalar_one_or_none():
+            raise HTTPException(status_code=404, detail="Site not found")
     
     employee = Employee(company_id=current_user.company_id, **employee_data.model_dump())
     db.add(employee)
@@ -769,6 +787,24 @@ async def update_employee(
     
     if not employee:
         raise HTTPException(status_code=404, detail="Employee not found")
+
+    if employee_data.trade_id:
+        trade_result = await db.execute(select(Trade).where(
+            Trade.company_id == current_user.company_id,
+            Trade.id == employee_data.trade_id,
+            Trade.is_active.is_(True)
+        ))
+        if not trade_result.scalar_one_or_none():
+            raise HTTPException(status_code=404, detail="Trade not found")
+
+    if employee_data.current_site_id:
+        site_result = await db.execute(select(Site).where(
+            Site.company_id == current_user.company_id,
+            Site.id == employee_data.current_site_id,
+            Site.is_active.is_(True)
+        ))
+        if not site_result.scalar_one_or_none():
+            raise HTTPException(status_code=404, detail="Site not found")
     
     # Track site transfer
     old_site_id = employee.current_site_id
@@ -897,6 +933,14 @@ async def create_bulk_attendance(
     success_count = 0
     error_count = 0
     errors = []
+
+    site_result = await db.execute(select(Site).where(
+        Site.company_id == current_user.company_id,
+        Site.id == bulk_data.site_id,
+        Site.is_active.is_(True)
+    ))
+    if not site_result.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Site not found")
     
     for entry in bulk_data.entries:
         try:
@@ -904,6 +948,15 @@ async def create_bulk_attendance(
             status_value = entry.get("status")
             in_time = entry.get("in_time")
             out_time = entry.get("out_time")
+
+            employee_result = await db.execute(select(Employee).where(
+                Employee.company_id == current_user.company_id,
+                Employee.emp_id == emp_id
+            ))
+            if not employee_result.scalar_one_or_none():
+                error_count += 1
+                errors.append(f"Employee not found for {emp_id}")
+                continue
             
             # Check for duplicate
             result = await db.execute(
