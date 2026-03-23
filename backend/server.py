@@ -1,4 +1,5 @@
-from fastapi import FastAPI, APIRouter, Depends, HTTPException, status
+from fastapi import FastAPI, APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, extract, and_, or_
@@ -6,10 +7,13 @@ from sqlalchemy.orm import selectinload
 from pydantic import BaseModel, EmailStr, Field
 from typing import List, Optional
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 import os
 from pathlib import Path
 from dotenv import load_dotenv
 import json
+from openpyxl import Workbook
+from openpyxl.styles import Font
 
 from database import get_db, engine
 from models import (
@@ -1390,6 +1394,36 @@ def calculate_payroll(salary: SalaryStructure, paid_days: float, ot_hours: float
         "net_pay": round(net_pay, 2)
     }
 
+
+def build_excel_file(sheet_name: str, headers: List[str], rows: List[List[object]]) -> bytes:
+    workbook = Workbook()
+    worksheet = workbook.active
+    worksheet.title = sheet_name
+    worksheet.append(headers)
+
+    for column_index, header in enumerate(headers, start=1):
+        cell = worksheet.cell(row=1, column=column_index)
+        cell.font = Font(bold=True)
+        worksheet.column_dimensions[cell.column_letter].width = max(16, len(header) + 2)
+
+    for row in rows:
+        worksheet.append(row)
+
+    stream = BytesIO()
+    workbook.save(stream)
+    workbook.close()
+    stream.seek(0)
+    return stream.getvalue()
+
+
+def build_excel_response(sheet_name: str, headers: List[str], rows: List[List[object]], filename: str) -> Response:
+    file_bytes = build_excel_file(sheet_name=sheet_name, headers=headers, rows=rows)
+    return Response(
+        content=file_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename={filename}'},
+    )
+
 @api_router.post("/payroll/generate", response_model=dict)
 async def generate_payroll(
     data: PayrollCreate,
@@ -1640,6 +1674,119 @@ async def approve_payroll(
     await db.commit()
     
     return {"success_count": success_count, "message": f"{data.action.capitalize()}d {success_count} payroll records"}
+
+
+# =============================================================================
+# REPORT EXPORT ENDPOINTS
+# =============================================================================
+
+@api_router.get("/reports/employees/export")
+async def export_employee_master_report(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    result = await db.execute(
+        select(Employee)
+        .options(selectinload(Employee.trade), selectinload(Employee.current_site))
+        .where(Employee.company_id == current_user.company_id)
+        .order_by(Employee.name)
+    )
+    employees = result.scalars().all()
+
+    rows = [[
+        employee.emp_id,
+        employee.name,
+        employee.trade.name if employee.trade else "",
+        employee.current_site.name if employee.current_site else "",
+        employee.mobile or "",
+        employee.status.value,
+    ] for employee in employees]
+
+    return build_excel_response(
+        sheet_name="Employee Master",
+        headers=["Emp ID", "Name", "Trade", "Site", "Mobile", "Status"],
+        rows=rows,
+        filename="employee-master-report.xlsx",
+    )
+
+
+@api_router.get("/reports/attendance/export")
+async def export_attendance_report(
+    month: int = Query(..., ge=1, le=12),
+    year: int = Query(..., ge=2000, le=2100),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    from_date = datetime(year, month, 1, tzinfo=timezone.utc)
+    if month == 12:
+        to_date = datetime(year + 1, 1, 1, tzinfo=timezone.utc)
+    else:
+        to_date = datetime(year, month + 1, 1, tzinfo=timezone.utc)
+
+    result = await db.execute(
+        select(Attendance)
+        .join(Employee, Attendance.emp_id == Employee.emp_id)
+        .options(selectinload(Attendance.employee), selectinload(Attendance.site))
+        .where(
+            Employee.company_id == current_user.company_id,
+            Attendance.date >= from_date,
+            Attendance.date < to_date,
+        )
+        .order_by(Attendance.date.desc(), Attendance.emp_id)
+    )
+    attendances = result.scalars().all()
+
+    rows = [[
+        attendance.date.astimezone(timezone.utc).strftime("%Y-%m-%d"),
+        attendance.emp_id,
+        attendance.employee.name if attendance.employee else "",
+        attendance.site.name if attendance.site else "",
+        attendance.status.value,
+    ] for attendance in attendances]
+
+    return build_excel_response(
+        sheet_name="Attendance Report",
+        headers=["Date", "Emp ID", "Name", "Site", "Status"],
+        rows=rows,
+        filename=f"attendance-report-{year}-{month:02d}.xlsx",
+    )
+
+
+@api_router.get("/reports/payroll/export")
+async def export_payroll_summary_report(
+    month: int = Query(..., ge=1, le=12),
+    year: int = Query(..., ge=2000, le=2100),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    result = await db.execute(
+        select(Payroll)
+        .join(Employee, Payroll.emp_id == Employee.emp_id)
+        .options(selectinload(Payroll.employee))
+        .where(
+            Employee.company_id == current_user.company_id,
+            Payroll.month == month,
+            Payroll.year == year,
+        )
+        .order_by(Payroll.emp_id)
+    )
+    payrolls = result.scalars().all()
+
+    rows = [[
+        payroll.emp_id,
+        payroll.employee.name if payroll.employee else "",
+        payroll.paid_days,
+        payroll.gross_earnings,
+        payroll.total_deductions,
+        payroll.net_pay,
+    ] for payroll in payrolls]
+
+    return build_excel_response(
+        sheet_name="Payroll Summary",
+        headers=["Emp ID", "Name", "Days", "Gross", "Deductions", "Net Pay"],
+        rows=rows,
+        filename=f"payroll-summary-{year}-{month:02d}.xlsx",
+    )
 
 # =============================================================================
 # DASHBOARD ENDPOINTS

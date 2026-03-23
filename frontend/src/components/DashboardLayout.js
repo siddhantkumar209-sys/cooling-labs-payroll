@@ -75,10 +75,13 @@ export default function DashboardLayout() {
             })}
           </nav>
           <div className="p-4 border-t border-[#112240]">
-            <div className="px-4 py-3 mb-3 bg-[#112240] rounded-md">
-              <p className="text-xs text-gray-400 uppercase tracking-wide">Signed in as</p>
-              <p className="text-sm font-semibold text-white mt-1">{user?.full_name}</p>
-              <p className="text-xs text-gray-400 mt-0.5">{user?.role}</p>
+            <div className="px-4 py-3 mb-3 bg-[#112240] rounded-md" data-testid="sidebar-user-context-card">
+              <p className="text-xs text-gray-400 uppercase tracking-wide">Company context</p>
+              <p className="text-sm font-semibold text-white mt-1" data-testid="sidebar-user-full-name">{user?.full_name}</p>
+              <p className="text-xs text-gray-300 mt-0.5 break-words" data-testid="sidebar-user-email">{user?.email}</p>
+              <p className="text-xs text-gray-400 mt-2 uppercase tracking-wide">Company</p>
+              <p className="text-sm font-medium text-white mt-1" data-testid="sidebar-company-name">{user?.company_name}</p>
+              <p className="text-xs text-gray-400 mt-0.5" data-testid="sidebar-user-role">{user?.role}</p>
             </div>
             <Button
               onClick={handleLogout}
