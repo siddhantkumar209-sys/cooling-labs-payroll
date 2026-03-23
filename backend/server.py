@@ -1256,6 +1256,20 @@ async def generate_payroll(
     current_user: User = Depends(require_role(UserRole.HR, UserRole.ADMIN))
 ):
     """Generate payroll for a specific month"""
+    # Check subscription status before allowing payroll generation
+    result = await db.execute(select(Company).where(Company.id == current_user.company_id))
+    company = result.scalar_one_or_none()
+    
+    if not company:
+        raise HTTPException(status_code=404, detail="Company not found")
+    
+    is_active, message = check_subscription_status(company)
+    if not is_active:
+        raise HTTPException(
+            status_code=403, 
+            detail=f"Payroll generation blocked: {message}"
+        )
+    
     month = data.month
     year = data.year
     
@@ -1544,6 +1558,326 @@ async def root():
     return {"message": "Payroll & Labour Management System API"}
 
 # Include router and middleware
+
+
+# =============================================================================
+# WHATSAPP ATTENDANCE INTAKE ENDPOINTS
+# =============================================================================
+
+from integrations import (
+    WhatsAppAttendanceParser, send_whatsapp_message, 
+    RazorpaySubscriptionManager, check_subscription_status, PLAN_PRICING,
+    razorpay_client
+)
+from fastapi import Form, BackgroundTasks
+
+@api_router.post("/whatsapp/webhook")
+async def whatsapp_webhook(
+    From: str = Form(...),
+    Body: str = Form(...),
+    db: AsyncSession = Depends(get_db)
+):
+    """Receive WhatsApp messages for attendance, OT, advance"""
+    try:
+        # Extract phone number
+        phone_number = From.replace('whatsapp:', '')
+        
+        # Find supervisor user by phone number (assuming mobile stored in user table)
+        # For now, we'll use a simple approach - supervisor sends their email first
+        # Format: "LOGIN email@company.com" to register their WhatsApp number
+        
+        message_body = Body.strip()
+        
+        # Parse the message
+        parsed = WhatsAppAttendanceParser.parse_message(message_body)
+        
+        if not parsed:
+            send_whatsapp_message(From, "❌ Invalid format. Use:\nATT <EmpID> <Status> <Site>\nOT <EmpID> <Hours> <Site>\nADV <EmpID> <Amount> <Site>")
+            return {"status": "invalid_format"}
+        
+        # For demo purposes, assuming first supervisor in default company
+        # In production, you'd lookup supervisor by phone number
+        result = await db.execute(
+            select(User).where(User.role == UserRole.SUPERVISOR).limit(1)
+        )
+        supervisor = result.scalar_one_or_none()
+        
+        if not supervisor:
+            send_whatsapp_message(From, "❌ No supervisor account found")
+            return {"status": "no_supervisor"}
+        
+        company_id = supervisor.company_id
+        
+        # Find site by code
+        site_result = await db.execute(
+            select(Site).where(
+                Site.company_id == company_id,
+                Site.code == parsed['site_code']
+            )
+        )
+        site = site_result.scalar_one_or_none()
+        
+        if not site:
+            send_whatsapp_message(From, f"❌ Site '{parsed['site_code']}' not found")
+            return {"status": "site_not_found"}
+        
+        # Process based on type
+        if parsed['type'] == 'attendance':
+            # Check if employee exists
+            emp_result = await db.execute(
+                select(Employee).where(
+                    Employee.company_id == company_id,
+                    Employee.emp_id == parsed['emp_id']
+                )
+            )
+            employee = emp_result.scalar_one_or_none()
+            
+            if not employee:
+                send_whatsapp_message(From, f"❌ Employee '{parsed['emp_id']}' not found")
+                return {"status": "employee_not_found"}
+            
+            # Create attendance record
+            attendance = Attendance(
+                emp_id=parsed['emp_id'],
+                site_id=site.id,
+                date=parsed['date'],
+                status=AttendanceStatus(parsed['status']),
+                created_by=supervisor.id
+            )
+            db.add(attendance)
+            await db.commit()
+            
+            send_whatsapp_message(
+                From, 
+                f"✅ Attendance marked:\n{employee.name} - {parsed['status']}\nSite: {site.name}\nDate: {parsed['date'].date()}"
+            )
+            return {"status": "success", "type": "attendance"}
+        
+        elif parsed['type'] == 'ot':
+            # Create OT record
+            ot_record = OTAdvance(
+                emp_id=parsed['emp_id'],
+                site_id=site.id,
+                date=parsed['date'],
+                ot_hours=parsed['hours'],
+                advance_amount=0,
+                created_by=supervisor.id
+            )
+            db.add(ot_record)
+            await db.commit()
+            
+            send_whatsapp_message(
+                From,
+                f"✅ OT recorded:\nEmployee: {parsed['emp_id']}\nHours: {parsed['hours']}\nSite: {site.name}"
+            )
+            return {"status": "success", "type": "ot"}
+        
+        elif parsed['type'] == 'advance':
+            # Create advance record
+            adv_record = OTAdvance(
+                emp_id=parsed['emp_id'],
+                site_id=site.id,
+                date=parsed['date'],
+                ot_hours=0,
+                advance_amount=parsed['amount'],
+                remarks=f"WhatsApp entry by {supervisor.full_name}",
+                created_by=supervisor.id
+            )
+            db.add(adv_record)
+            await db.commit()
+            
+            send_whatsapp_message(
+                From,
+                f"✅ Advance recorded:\nEmployee: {parsed['emp_id']}\nAmount: ₹{parsed['amount']}\nSite: {site.name}"
+            )
+            return {"status": "success", "type": "advance"}
+        
+    except Exception as e:
+        print(f"WhatsApp webhook error: {e}")
+        send_whatsapp_message(From, f"❌ Error processing request: {str(e)}")
+        return {"status": "error", "message": str(e)}
+
+# =============================================================================
+# RAZORPAY SUBSCRIPTION ENDPOINTS
+# =============================================================================
+
+class RazorpayOrderCreate(BaseModel):
+    plan: SubscriptionPlan
+    payment_type: str = "subscription"  # or "one_time"
+
+class RazorpayPaymentVerify(BaseModel):
+    razorpay_order_id: str
+    razorpay_payment_id: str
+    razorpay_signature: str
+    company_id: str
+
+@api_router.post("/subscription/create-order")
+async def create_subscription_order(
+    order_data: RazorpayOrderCreate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """Create Razorpay order for subscription payment"""
+    try:
+        plan_config = PLAN_PRICING.get(order_data.plan.value)
+        
+        if not plan_config:
+            raise HTTPException(status_code=400, detail="Invalid plan")
+        
+        if plan_config['amount'] == 0:
+            raise HTTPException(status_code=400, detail="Cannot create order for free plan")
+        
+        # Create Razorpay order
+        order = RazorpaySubscriptionManager.create_order(
+            amount=plan_config['amount'],
+            receipt=f"sub_{current_user.company_id}_{datetime.now().timestamp()}"
+        )
+        
+        if not order:
+            raise HTTPException(status_code=500, detail="Failed to create Razorpay order")
+        
+        return {
+            "order_id": order['id'],
+            "amount": order['amount'],
+            "currency": order['currency'],
+            "plan": order_data.plan.value,
+            "key_id": os.environ.get('RAZORPAY_KEY_ID', 'rzp_test_placeholder')
+        }
+    
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@api_router.post("/subscription/verify-payment")
+async def verify_subscription_payment(
+    payment_data: RazorpayPaymentVerify,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """Verify Razorpay payment and activate subscription"""
+    try:
+        # Verify signature
+        is_valid = RazorpaySubscriptionManager.verify_payment_signature(
+            payment_data.razorpay_order_id,
+            payment_data.razorpay_payment_id,
+            payment_data.razorpay_signature
+        )
+        
+        if not is_valid:
+            raise HTTPException(status_code=400, detail="Invalid payment signature")
+        
+        # Get company
+        result = await db.execute(select(Company).where(Company.id == current_user.company_id))
+        company = result.scalar_one_or_none()
+        
+        if not company:
+            raise HTTPException(status_code=404, detail="Company not found")
+        
+        # Fetch payment details from Razorpay
+        payment = razorpay_client.payment.fetch(payment_data.razorpay_payment_id)
+        
+        # Determine plan from amount
+        plan_name = None
+        for plan, config in PLAN_PRICING.items():
+            if config['amount'] == payment['amount']:
+                plan_name = plan
+                break
+        
+        if not plan_name:
+            raise HTTPException(status_code=400, detail="Could not determine plan from payment amount")
+        
+        # Update company subscription
+        now = datetime.now(timezone.utc)
+        company.subscription_status = 'active'
+        company.plan = SubscriptionPlan(plan_name)
+        company.max_employees = PLAN_PRICING[plan_name]['max_employees']
+        company.current_period_start = now
+        company.current_period_end = now + timedelta(days=30)
+        company.next_billing_date = now + timedelta(days=30)
+        company.last_payment_date = now
+        company.last_payment_amount = payment['amount'] / 100  # Convert paise to rupees
+        
+        await db.commit()
+        
+        return {
+            "status": "success",
+            "message": f"Subscription activated for {plan_name} plan",
+            "company_id": company.id,
+            "plan": plan_name,
+            "next_billing_date": company.next_billing_date.isoformat()
+        }
+    
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@api_router.post("/subscription/webhook")
+async def razorpay_webhook(
+    request: dict,
+    db: AsyncSession = Depends(get_db)
+):
+    """Handle Razorpay webhooks for subscription events"""
+    try:
+        event = request.get('event')
+        payload = request.get('payload', {})
+        
+        if event == 'payment.captured':
+            # Payment successful
+            payment = payload.get('payment', {}).get('entity', {})
+            # Update company subscription status
+            pass
+        
+        elif event == 'payment.failed':
+            # Payment failed
+            payment = payload.get('payment', {}).get('entity', {})
+            # Notify company about failed payment
+            pass
+        
+        elif event == 'subscription.charged':
+            # Subscription renewal successful
+            subscription = payload.get('subscription', {}).get('entity', {})
+            # Extend subscription period
+            pass
+        
+        elif event == 'subscription.cancelled':
+            # Subscription cancelled
+            subscription = payload.get('subscription', {}).get('entity', {})
+            # Mark company as cancelled
+            pass
+        
+        return {"status": "processed"}
+    
+    except Exception as e:
+        print(f"Webhook error: {e}")
+        return {"status": "error", "message": str(e)}
+
+@api_router.get("/subscription/status")
+async def get_subscription_status(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """Get current subscription status for company"""
+    result = await db.execute(select(Company).where(Company.id == current_user.company_id))
+    company = result.scalar_one_or_none()
+    
+    if not company:
+        raise HTTPException(status_code=404, detail="Company not found")
+    
+    is_active, message = check_subscription_status(company)
+    
+    return {
+        "company_id": company.id,
+        "company_name": company.company_name,
+        "plan": company.plan.value,
+        "subscription_status": company.subscription_status,
+        "is_active": is_active,
+        "message": message,
+        "max_employees": company.max_employees,
+        "trial_end_date": company.trial_end_date.isoformat() if company.trial_end_date else None,
+        "current_period_end": company.current_period_end.isoformat() if company.current_period_end else None,
+        "next_billing_date": company.next_billing_date.isoformat() if company.next_billing_date else None,
+        "last_payment_date": company.last_payment_date.isoformat() if company.last_payment_date else None,
+        "last_payment_amount": company.last_payment_amount
+    }
+
 app.include_router(api_router)
 
 app.add_middleware(

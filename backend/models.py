@@ -53,6 +53,17 @@ class Company(Base):
     trial_end_date = Column(DateTime(timezone=True))
     is_active = Column(Boolean, default=True)
     max_employees = Column(Integer, default=5)  # Based on plan
+    
+    # Subscription billing fields
+    subscription_status = Column(String(50), default='trial')  # trial, active, expired, cancelled
+    razorpay_subscription_id = Column(String(255))
+    razorpay_customer_id = Column(String(255))
+    current_period_start = Column(DateTime(timezone=True))
+    current_period_end = Column(DateTime(timezone=True))
+    next_billing_date = Column(DateTime(timezone=True))
+    last_payment_date = Column(DateTime(timezone=True))
+    last_payment_amount = Column(Float)
+    
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
     
