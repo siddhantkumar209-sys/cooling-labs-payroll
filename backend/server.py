@@ -1,72 +1,1291 @@
-from fastapi import FastAPI, APIRouter
-from dotenv import load_dotenv
-from starlette.middleware.cors import CORSMiddleware
-from motor.motor_asyncio import AsyncIOMotorClient
+from fastapi import FastAPI, APIRouter, Depends, HTTPException, status
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select, func, extract, and_, or_
+from sqlalchemy.orm import selectinload
+from pydantic import BaseModel, EmailStr, Field
+from typing import List, Optional
+from datetime import datetime, timedelta, timezone
 import os
-import logging
 from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
-import uuid
-from datetime import datetime, timezone
+from dotenv import load_dotenv
+import json
 
+from database import get_db, engine
+from models import (
+    User, UserRole, Employee, EmployeeStatus, Trade, Site,
+    EmployeeHistory, Attendance, AttendanceStatus, OTAdvance,
+    SalaryStructure, PayrollRule, Payroll, PayrollStatus,
+    PayrollApproval, AuditLog
+)
+from auth import (
+    get_password_hash, verify_password, create_access_token,
+    get_current_user, require_role
+)
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
-# MongoDB connection
-mongo_url = os.environ['MONGO_URL']
-client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ['DB_NAME']]
-
-# Create the main app without a prefix
-app = FastAPI()
-
-# Create a router with the /api prefix
+app = FastAPI(title="Payroll & Labour Management System")
 api_router = APIRouter(prefix="/api")
 
+# =============================================================================
+# PYDANTIC MODELS
+# =============================================================================
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
+# Auth Models
+class UserRegister(BaseModel):
+    email: EmailStr
+    password: str
+    full_name: str
+    role: UserRole
+
+class UserLogin(BaseModel):
+    email: EmailStr
+    password: str
+
+class UserResponse(BaseModel):
+    id: str
+    email: str
+    full_name: str
+    role: UserRole
+    is_active: bool
+    created_at: datetime
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str
+    user: UserResponse
+
+# Trade Models
+class TradeCreate(BaseModel):
+    name: str
+    description: Optional[str] = None
+
+class TradeResponse(BaseModel):
+    id: str
+    name: str
+    description: Optional[str]
+    is_active: bool
+    created_at: datetime
+
+# Site Models
+class SiteCreate(BaseModel):
+    name: str
+    location: Optional[str] = None
+    code: Optional[str] = None
+
+class SiteResponse(BaseModel):
+    id: str
+    name: str
+    location: Optional[str]
+    code: Optional[str]
+    is_active: bool
+    created_at: datetime
+
+# Employee Models
+class EmployeeCreate(BaseModel):
+    emp_id: str
+    name: str
+    trade_id: Optional[str] = None
+    mobile: Optional[str] = None
+    aadhaar: Optional[str] = None
+    pan: Optional[str] = None
+    bank_name: Optional[str] = None
+    bank_account: Optional[str] = None
+    bank_ifsc: Optional[str] = None
+    uan: Optional[str] = None
+    esi_no: Optional[str] = None
+    current_site_id: Optional[str] = None
+    status: EmployeeStatus = EmployeeStatus.ACTIVE
+    date_of_joining: Optional[datetime] = None
+
+class EmployeeUpdate(BaseModel):
+    name: Optional[str] = None
+    trade_id: Optional[str] = None
+    mobile: Optional[str] = None
+    aadhaar: Optional[str] = None
+    pan: Optional[str] = None
+    bank_name: Optional[str] = None
+    bank_account: Optional[str] = None
+    bank_ifsc: Optional[str] = None
+    uan: Optional[str] = None
+    esi_no: Optional[str] = None
+    current_site_id: Optional[str] = None
+    status: Optional[EmployeeStatus] = None
+
+class EmployeeResponse(BaseModel):
+    emp_id: str
+    name: str
+    trade_id: Optional[str]
+    trade_name: Optional[str] = None
+    mobile: Optional[str]
+    aadhaar: Optional[str]
+    pan: Optional[str]
+    bank_name: Optional[str]
+    bank_account: Optional[str]
+    bank_ifsc: Optional[str]
+    uan: Optional[str]
+    esi_no: Optional[str]
+    current_site_id: Optional[str]
+    current_site_name: Optional[str] = None
+    status: EmployeeStatus
+    date_of_joining: Optional[datetime]
+    date_of_exit: Optional[datetime]
+    created_at: datetime
+    updated_at: datetime
+
+# Attendance Models
+class AttendanceCreate(BaseModel):
+    emp_id: str
+    site_id: str
+    date: datetime
+    status: AttendanceStatus
+    in_time: Optional[datetime] = None
+    out_time: Optional[datetime] = None
+
+class BulkAttendanceCreate(BaseModel):
+    site_id: str
+    date: datetime
+    entries: List[dict]
+
+class AttendanceResponse(BaseModel):
+    id: str
+    emp_id: str
+    employee_name: Optional[str] = None
+    site_id: str
+    site_name: Optional[str] = None
+    date: datetime
+    status: AttendanceStatus
+    in_time: Optional[datetime]
+    out_time: Optional[datetime]
+    created_at: datetime
+
+# OT & Advance Models
+class OTAdvanceCreate(BaseModel):
+    emp_id: str
+    site_id: str
+    date: datetime
+    ot_hours: float = 0.0
+    advance_amount: float = 0.0
+    remarks: Optional[str] = None
+
+class OTAdvanceResponse(BaseModel):
+    id: str
+    emp_id: str
+    employee_name: Optional[str] = None
+    site_id: str
+    date: datetime
+    ot_hours: float
+    advance_amount: float
+    remarks: Optional[str]
+    created_at: datetime
+
+# Salary Structure Models
+class SalaryStructureCreate(BaseModel):
+    emp_id: str
+    basic: float = 0.0
+    vda: float = 0.0
+    hra: float = 0.0
+    special_allowance: float = 0.0
+    telephone_allowance: float = 0.0
+    other_allowance: float = 0.0
+    conveyance: float = 0.0
+
+class SalaryStructureResponse(BaseModel):
+    id: str
+    emp_id: str
+    basic: float
+    vda: float
+    hra: float
+    special_allowance: float
+    telephone_allowance: float
+    other_allowance: float
+    conveyance: float
+    created_at: datetime
+    updated_at: datetime
+
+# Payroll Models
+class PayrollCreate(BaseModel):
+    month: int
+    year: int
+    employee_ids: Optional[List[str]] = None
+
+class PayrollResponse(BaseModel):
+    id: str
+    emp_id: str
+    employee_name: Optional[str] = None
+    month: int
+    year: int
+    paid_days: float
+    basic_earned: float
+    vda: float
+    hra: float
+    special_allowance: float
+    telephone_allowance: float
+    other_allowance: float
+    conveyance: float
+    ot_hours: float
+    ot_amount: float
+    gross_earnings: float
+    pf_employee: float
+    pf_employer: float
+    esi_employee: float
+    esi_employer: float
+    lwf: float
+    advance_deduction: float
+    other_deduction: float
+    total_deductions: float
+    net_pay: float
+    status: PayrollStatus
+    created_at: datetime
+
+class PayrollApprovalCreate(BaseModel):
+    payroll_ids: List[str]
+    action: str
+    remarks: Optional[str] = None
+
+# Dashboard Models
+class DashboardStats(BaseModel):
+    total_active_employees: int
+    total_sites: int
+    pending_attendance_count: int
+    pending_payroll_count: int
+    current_month_payroll_cost: float
+    site_wise_count: List[dict]
+
+# =============================================================================
+# AUTH ENDPOINTS
+# =============================================================================
+
+@api_router.post("/auth/register", response_model=UserResponse)
+async def register_user(user_data: UserRegister, db: AsyncSession = Depends(get_db)):
+    # Check if email already exists
+    result = await db.execute(select(User).where(User.email == user_data.email))
+    if result.scalar_one_or_none():
+        raise HTTPException(status_code=400, detail="Email already registered")
     
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    user = User(
+        email=user_data.email,
+        password_hash=get_password_hash(user_data.password),
+        full_name=user_data.full_name,
+        role=user_data.role
+    )
+    db.add(user)
+    await db.commit()
+    await db.refresh(user)
+    
+    return UserResponse(
+        id=user.id,
+        email=user.email,
+        full_name=user.full_name,
+        role=user.role,
+        is_active=user.is_active,
+        created_at=user.created_at
+    )
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+@api_router.post("/auth/login", response_model=TokenResponse)
+async def login(credentials: UserLogin, db: AsyncSession = Depends(get_db)):
+    result = await db.execute(select(User).where(User.email == credentials.email))
+    user = result.scalar_one_or_none()
+    
+    if not user or not verify_password(credentials.password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect email or password"
+        )
+    
+    if not user.is_active:
+        raise HTTPException(status_code=400, detail="User account is inactive")
+    
+    access_token = create_access_token(data={"sub": user.id})
+    
+    return TokenResponse(
+        access_token=access_token,
+        token_type="bearer",
+        user=UserResponse(
+            id=user.id,
+            email=user.email,
+            full_name=user.full_name,
+            role=user.role,
+            is_active=user.is_active,
+            created_at=user.created_at
+        )
+    )
 
-# Add your routes to the router instead of directly to app
+@api_router.get("/auth/me", response_model=UserResponse)
+async def get_current_user_info(current_user: User = Depends(get_current_user)):
+    return UserResponse(
+        id=current_user.id,
+        email=current_user.email,
+        full_name=current_user.full_name,
+        role=current_user.role,
+        is_active=current_user.is_active,
+        created_at=current_user.created_at
+    )
+
+# =============================================================================
+# TRADE ENDPOINTS
+# =============================================================================
+
+@api_router.post("/trades", response_model=TradeResponse)
+async def create_trade(
+    trade_data: TradeCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role(UserRole.ADMIN, UserRole.HR))
+):
+    # Check for duplicate
+    result = await db.execute(select(Trade).where(Trade.name == trade_data.name))
+    if result.scalar_one_or_none():
+        raise HTTPException(status_code=400, detail="Trade name already exists")
+    
+    trade = Trade(**trade_data.model_dump())
+    db.add(trade)
+    await db.commit()
+    await db.refresh(trade)
+    
+    return TradeResponse(
+        id=trade.id,
+        name=trade.name,
+        description=trade.description,
+        is_active=trade.is_active,
+        created_at=trade.created_at
+    )
+
+@api_router.get("/trades", response_model=List[TradeResponse])
+async def get_all_trades(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    result = await db.execute(select(Trade).where(Trade.is_active == True).order_by(Trade.name))
+    trades = result.scalars().all()
+    
+    return [TradeResponse(
+        id=trade.id,
+        name=trade.name,
+        description=trade.description,
+        is_active=trade.is_active,
+        created_at=trade.created_at
+    ) for trade in trades]
+
+# =============================================================================
+# SITE ENDPOINTS
+# =============================================================================
+
+@api_router.post("/sites", response_model=SiteResponse)
+async def create_site(
+    site_data: SiteCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role(UserRole.ADMIN, UserRole.HR))
+):
+    site = Site(**site_data.model_dump())
+    db.add(site)
+    await db.commit()
+    await db.refresh(site)
+    
+    return SiteResponse(
+        id=site.id,
+        name=site.name,
+        location=site.location,
+        code=site.code,
+        is_active=site.is_active,
+        created_at=site.created_at
+    )
+
+@api_router.get("/sites", response_model=List[SiteResponse])
+async def get_all_sites(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    result = await db.execute(select(Site).where(Site.is_active == True).order_by(Site.name))
+    sites = result.scalars().all()
+    
+    return [SiteResponse(
+        id=site.id,
+        name=site.name,
+        location=site.location,
+        code=site.code,
+        is_active=site.is_active,
+        created_at=site.created_at
+    ) for site in sites]
+
+# =============================================================================
+# EMPLOYEE ENDPOINTS
+# =============================================================================
+
+@api_router.post("/employees", response_model=EmployeeResponse)
+async def create_employee(
+    employee_data: EmployeeCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role(UserRole.ADMIN, UserRole.HR))
+):
+    # Check for duplicate emp_id
+    result = await db.execute(select(Employee).where(Employee.emp_id == employee_data.emp_id))
+    if result.scalar_one_or_none():
+        raise HTTPException(status_code=400, detail="Employee ID already exists")
+    
+    employee = Employee(**employee_data.model_dump())
+    db.add(employee)
+    
+    # Create history entry
+    history = EmployeeHistory(
+        emp_id=employee.emp_id,
+        event_type="Join",
+        event_date=employee_data.date_of_joining or datetime.now(timezone.utc),
+        to_site_id=employee_data.current_site_id,
+        created_by=current_user.id
+    )
+    db.add(history)
+    
+    await db.commit()
+    await db.refresh(employee)
+    
+    # Fetch related data
+    trade_name = None
+    site_name = None
+    if employee.trade_id:
+        trade_result = await db.execute(select(Trade).where(Trade.id == employee.trade_id))
+        trade = trade_result.scalar_one_or_none()
+        trade_name = trade.name if trade else None
+    
+    if employee.current_site_id:
+        site_result = await db.execute(select(Site).where(Site.id == employee.current_site_id))
+        site = site_result.scalar_one_or_none()
+        site_name = site.name if site else None
+    
+    return EmployeeResponse(
+        emp_id=employee.emp_id,
+        name=employee.name,
+        trade_id=employee.trade_id,
+        trade_name=trade_name,
+        mobile=employee.mobile,
+        aadhaar=employee.aadhaar,
+        pan=employee.pan,
+        bank_name=employee.bank_name,
+        bank_account=employee.bank_account,
+        bank_ifsc=employee.bank_ifsc,
+        uan=employee.uan,
+        esi_no=employee.esi_no,
+        current_site_id=employee.current_site_id,
+        current_site_name=site_name,
+        status=employee.status,
+        date_of_joining=employee.date_of_joining,
+        date_of_exit=employee.date_of_exit,
+        created_at=employee.created_at,
+        updated_at=employee.updated_at
+    )
+
+@api_router.get("/employees", response_model=List[EmployeeResponse])
+async def get_all_employees(
+    status: Optional[str] = None,
+    site_id: Optional[str] = None,
+    trade_id: Optional[str] = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    query = select(Employee).options(
+        selectinload(Employee.trade),
+        selectinload(Employee.current_site)
+    )
+    
+    filters = []
+    if status:
+        filters.append(Employee.status == status)
+    if site_id:
+        filters.append(Employee.current_site_id == site_id)
+    if trade_id:
+        filters.append(Employee.trade_id == trade_id)
+    
+    if filters:
+        query = query.where(and_(*filters))
+    
+    query = query.order_by(Employee.name)
+    result = await db.execute(query)
+    employees = result.scalars().all()
+    
+    return [EmployeeResponse(
+        emp_id=emp.emp_id,
+        name=emp.name,
+        trade_id=emp.trade_id,
+        trade_name=emp.trade.name if emp.trade else None,
+        mobile=emp.mobile,
+        aadhaar=emp.aadhaar,
+        pan=emp.pan,
+        bank_name=emp.bank_name,
+        bank_account=emp.bank_account,
+        bank_ifsc=emp.bank_ifsc,
+        uan=emp.uan,
+        esi_no=emp.esi_no,
+        current_site_id=emp.current_site_id,
+        current_site_name=emp.current_site.name if emp.current_site else None,
+        status=emp.status,
+        date_of_joining=emp.date_of_joining,
+        date_of_exit=emp.date_of_exit,
+        created_at=emp.created_at,
+        updated_at=emp.updated_at
+    ) for emp in employees]
+
+@api_router.get("/employees/{emp_id}", response_model=EmployeeResponse)
+async def get_employee(
+    emp_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    result = await db.execute(
+        select(Employee)
+        .options(selectinload(Employee.trade), selectinload(Employee.current_site))
+        .where(Employee.emp_id == emp_id)
+    )
+    employee = result.scalar_one_or_none()
+    
+    if not employee:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    
+    return EmployeeResponse(
+        emp_id=employee.emp_id,
+        name=employee.name,
+        trade_id=employee.trade_id,
+        trade_name=employee.trade.name if employee.trade else None,
+        mobile=employee.mobile,
+        aadhaar=employee.aadhaar,
+        pan=employee.pan,
+        bank_name=employee.bank_name,
+        bank_account=employee.bank_account,
+        bank_ifsc=employee.bank_ifsc,
+        uan=employee.uan,
+        esi_no=employee.esi_no,
+        current_site_id=employee.current_site_id,
+        current_site_name=employee.current_site.name if employee.current_site else None,
+        status=employee.status,
+        date_of_joining=employee.date_of_joining,
+        date_of_exit=employee.date_of_exit,
+        created_at=employee.created_at,
+        updated_at=employee.updated_at
+    )
+
+@api_router.put("/employees/{emp_id}", response_model=EmployeeResponse)
+async def update_employee(
+    emp_id: str,
+    employee_data: EmployeeUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role(UserRole.ADMIN, UserRole.HR))
+):
+    result = await db.execute(select(Employee).where(Employee.emp_id == emp_id))
+    employee = result.scalar_one_or_none()
+    
+    if not employee:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    
+    # Track site transfer
+    old_site_id = employee.current_site_id
+    
+    for key, value in employee_data.model_dump(exclude_unset=True).items():
+        setattr(employee, key, value)
+    
+    # If site changed, create history
+    if employee_data.current_site_id and old_site_id != employee_data.current_site_id:
+        history = EmployeeHistory(
+            emp_id=emp_id,
+            event_type="Site Transfer",
+            event_date=datetime.now(timezone.utc),
+            from_site_id=old_site_id,
+            to_site_id=employee_data.current_site_id,
+            created_by=current_user.id
+        )
+        db.add(history)
+    
+    await db.commit()
+    await db.refresh(employee)
+    
+    # Fetch related data
+    trade_name = None
+    site_name = None
+    if employee.trade_id:
+        trade_result = await db.execute(select(Trade).where(Trade.id == employee.trade_id))
+        trade = trade_result.scalar_one_or_none()
+        trade_name = trade.name if trade else None
+    
+    if employee.current_site_id:
+        site_result = await db.execute(select(Site).where(Site.id == employee.current_site_id))
+        site = site_result.scalar_one_or_none()
+        site_name = site.name if site else None
+    
+    return EmployeeResponse(
+        emp_id=employee.emp_id,
+        name=employee.name,
+        trade_id=employee.trade_id,
+        trade_name=trade_name,
+        mobile=employee.mobile,
+        aadhaar=employee.aadhaar,
+        pan=employee.pan,
+        bank_name=employee.bank_name,
+        bank_account=employee.bank_account,
+        bank_ifsc=employee.bank_ifsc,
+        uan=employee.uan,
+        esi_no=employee.esi_no,
+        current_site_id=employee.current_site_id,
+        current_site_name=site_name,
+        status=employee.status,
+        date_of_joining=employee.date_of_joining,
+        date_of_exit=employee.date_of_exit,
+        created_at=employee.created_at,
+        updated_at=employee.updated_at
+    )
+
+# =============================================================================
+# ATTENDANCE ENDPOINTS
+# =============================================================================
+
+@api_router.post("/attendance", response_model=AttendanceResponse)
+async def create_attendance(
+    attendance_data: AttendanceCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role(UserRole.SUPERVISOR, UserRole.HR, UserRole.ADMIN))
+):
+    # Check for duplicate
+    result = await db.execute(
+        select(Attendance).where(
+            and_(
+                Attendance.emp_id == attendance_data.emp_id,
+                func.date(Attendance.date) == attendance_data.date.date()
+            )
+        )
+    )
+    if result.scalar_one_or_none():
+        raise HTTPException(status_code=400, detail="Attendance already exists for this employee on this date")
+    
+    attendance = Attendance(**attendance_data.model_dump(), created_by=current_user.id)
+    db.add(attendance)
+    await db.commit()
+    await db.refresh(attendance)
+    
+    # Fetch employee and site names
+    emp_result = await db.execute(select(Employee).where(Employee.emp_id == attendance.emp_id))
+    employee = emp_result.scalar_one_or_none()
+    
+    site_result = await db.execute(select(Site).where(Site.id == attendance.site_id))
+    site = site_result.scalar_one_or_none()
+    
+    return AttendanceResponse(
+        id=attendance.id,
+        emp_id=attendance.emp_id,
+        employee_name=employee.name if employee else None,
+        site_id=attendance.site_id,
+        site_name=site.name if site else None,
+        date=attendance.date,
+        status=attendance.status,
+        in_time=attendance.in_time,
+        out_time=attendance.out_time,
+        created_at=attendance.created_at
+    )
+
+@api_router.post("/attendance/bulk", response_model=dict)
+async def create_bulk_attendance(
+    bulk_data: BulkAttendanceCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role(UserRole.SUPERVISOR, UserRole.HR, UserRole.ADMIN))
+):
+    success_count = 0
+    error_count = 0
+    errors = []
+    
+    for entry in bulk_data.entries:
+        try:
+            emp_id = entry.get("emp_id")
+            status_value = entry.get("status")
+            in_time = entry.get("in_time")
+            out_time = entry.get("out_time")
+            
+            # Check for duplicate
+            result = await db.execute(
+                select(Attendance).where(
+                    and_(
+                        Attendance.emp_id == emp_id,
+                        func.date(Attendance.date) == bulk_data.date.date()
+                    )
+                )
+            )
+            if result.scalar_one_or_none():
+                error_count += 1
+                errors.append(f"Attendance already exists for {emp_id}")
+                continue
+            
+            attendance = Attendance(
+                emp_id=emp_id,
+                site_id=bulk_data.site_id,
+                date=bulk_data.date,
+                status=AttendanceStatus(status_value),
+                in_time=in_time,
+                out_time=out_time,
+                created_by=current_user.id
+            )
+            db.add(attendance)
+            success_count += 1
+        except Exception as e:
+            error_count += 1
+            errors.append(f"Error for {entry.get('emp_id', 'unknown')}: {str(e)}")
+    
+    await db.commit()
+    
+    return {
+        "success_count": success_count,
+        "error_count": error_count,
+        "errors": errors
+    }
+
+@api_router.get("/attendance", response_model=List[AttendanceResponse])
+async def get_attendance(
+    site_id: Optional[str] = None,
+    emp_id: Optional[str] = None,
+    from_date: Optional[datetime] = None,
+    to_date: Optional[datetime] = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    query = select(Attendance).options(
+        selectinload(Attendance.employee),
+        selectinload(Attendance.site)
+    )
+    
+    filters = []
+    if site_id:
+        filters.append(Attendance.site_id == site_id)
+    if emp_id:
+        filters.append(Attendance.emp_id == emp_id)
+    if from_date:
+        filters.append(Attendance.date >= from_date)
+    if to_date:
+        filters.append(Attendance.date <= to_date)
+    
+    if filters:
+        query = query.where(and_(*filters))
+    
+    query = query.order_by(Attendance.date.desc())
+    result = await db.execute(query)
+    attendances = result.scalars().all()
+    
+    return [AttendanceResponse(
+        id=att.id,
+        emp_id=att.emp_id,
+        employee_name=att.employee.name if att.employee else None,
+        site_id=att.site_id,
+        site_name=att.site.name if att.site else None,
+        date=att.date,
+        status=att.status,
+        in_time=att.in_time,
+        out_time=att.out_time,
+        created_at=att.created_at
+    ) for att in attendances]
+
+# =============================================================================
+# OT & ADVANCE ENDPOINTS
+# =============================================================================
+
+@api_router.post("/ot-advance", response_model=OTAdvanceResponse)
+async def create_ot_advance(
+    data: OTAdvanceCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role(UserRole.SUPERVISOR, UserRole.HR, UserRole.ADMIN))
+):
+    ot_advance = OTAdvance(**data.model_dump(), created_by=current_user.id)
+    db.add(ot_advance)
+    await db.commit()
+    await db.refresh(ot_advance)
+    
+    # Fetch employee name
+    emp_result = await db.execute(select(Employee).where(Employee.emp_id == ot_advance.emp_id))
+    employee = emp_result.scalar_one_or_none()
+    
+    return OTAdvanceResponse(
+        id=ot_advance.id,
+        emp_id=ot_advance.emp_id,
+        employee_name=employee.name if employee else None,
+        site_id=ot_advance.site_id,
+        date=ot_advance.date,
+        ot_hours=ot_advance.ot_hours,
+        advance_amount=ot_advance.advance_amount,
+        remarks=ot_advance.remarks,
+        created_at=ot_advance.created_at
+    )
+
+@api_router.get("/ot-advance", response_model=List[OTAdvanceResponse])
+async def get_ot_advance(
+    emp_id: Optional[str] = None,
+    from_date: Optional[datetime] = None,
+    to_date: Optional[datetime] = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    query = select(OTAdvance).options(selectinload(OTAdvance.employee))
+    
+    filters = []
+    if emp_id:
+        filters.append(OTAdvance.emp_id == emp_id)
+    if from_date:
+        filters.append(OTAdvance.date >= from_date)
+    if to_date:
+        filters.append(OTAdvance.date <= to_date)
+    
+    if filters:
+        query = query.where(and_(*filters))
+    
+    query = query.order_by(OTAdvance.date.desc())
+    result = await db.execute(query)
+    ot_advances = result.scalars().all()
+    
+    return [OTAdvanceResponse(
+        id=ota.id,
+        emp_id=ota.emp_id,
+        employee_name=ota.employee.name if ota.employee else None,
+        site_id=ota.site_id,
+        date=ota.date,
+        ot_hours=ota.ot_hours,
+        advance_amount=ota.advance_amount,
+        remarks=ota.remarks,
+        created_at=ota.created_at
+    ) for ota in ot_advances]
+
+# =============================================================================
+# SALARY STRUCTURE ENDPOINTS
+# =============================================================================
+
+@api_router.post("/salary-structure", response_model=SalaryStructureResponse)
+async def create_salary_structure(
+    data: SalaryStructureCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role(UserRole.HR, UserRole.ADMIN))
+):
+    # Check if already exists
+    result = await db.execute(select(SalaryStructure).where(SalaryStructure.emp_id == data.emp_id))
+    if result.scalar_one_or_none():
+        raise HTTPException(status_code=400, detail="Salary structure already exists for this employee")
+    
+    salary_structure = SalaryStructure(**data.model_dump())
+    db.add(salary_structure)
+    await db.commit()
+    await db.refresh(salary_structure)
+    
+    return SalaryStructureResponse(
+        id=salary_structure.id,
+        emp_id=salary_structure.emp_id,
+        basic=salary_structure.basic,
+        vda=salary_structure.vda,
+        hra=salary_structure.hra,
+        special_allowance=salary_structure.special_allowance,
+        telephone_allowance=salary_structure.telephone_allowance,
+        other_allowance=salary_structure.other_allowance,
+        conveyance=salary_structure.conveyance,
+        created_at=salary_structure.created_at,
+        updated_at=salary_structure.updated_at
+    )
+
+@api_router.get("/salary-structure/{emp_id}", response_model=SalaryStructureResponse)
+async def get_salary_structure(
+    emp_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    result = await db.execute(select(SalaryStructure).where(SalaryStructure.emp_id == emp_id))
+    salary_structure = result.scalar_one_or_none()
+    
+    if not salary_structure:
+        raise HTTPException(status_code=404, detail="Salary structure not found")
+    
+    return SalaryStructureResponse(
+        id=salary_structure.id,
+        emp_id=salary_structure.emp_id,
+        basic=salary_structure.basic,
+        vda=salary_structure.vda,
+        hra=salary_structure.hra,
+        special_allowance=salary_structure.special_allowance,
+        telephone_allowance=salary_structure.telephone_allowance,
+        other_allowance=salary_structure.other_allowance,
+        conveyance=salary_structure.conveyance,
+        created_at=salary_structure.created_at,
+        updated_at=salary_structure.updated_at
+    )
+
+@api_router.put("/salary-structure/{emp_id}", response_model=SalaryStructureResponse)
+async def update_salary_structure(
+    emp_id: str,
+    data: SalaryStructureCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role(UserRole.HR, UserRole.ADMIN))
+):
+    result = await db.execute(select(SalaryStructure).where(SalaryStructure.emp_id == emp_id))
+    salary_structure = result.scalar_one_or_none()
+    
+    if not salary_structure:
+        raise HTTPException(status_code=404, detail="Salary structure not found")
+    
+    for key, value in data.model_dump(exclude={'emp_id'}).items():
+        setattr(salary_structure, key, value)
+    
+    await db.commit()
+    await db.refresh(salary_structure)
+    
+    return SalaryStructureResponse(
+        id=salary_structure.id,
+        emp_id=salary_structure.emp_id,
+        basic=salary_structure.basic,
+        vda=salary_structure.vda,
+        hra=salary_structure.hra,
+        special_allowance=salary_structure.special_allowance,
+        telephone_allowance=salary_structure.telephone_allowance,
+        other_allowance=salary_structure.other_allowance,
+        conveyance=salary_structure.conveyance,
+        created_at=salary_structure.created_at,
+        updated_at=salary_structure.updated_at
+    )
+
+# =============================================================================
+# PAYROLL ENDPOINTS
+# =============================================================================
+
+def calculate_payroll(salary: SalaryStructure, paid_days: float, ot_hours: float, advance: float):
+    """Calculate payroll based on rules"""
+    # Calculate earnings
+    basic_earned = (salary.basic / 30) * paid_days
+    vda = (salary.vda / 30) * paid_days
+    hra = (salary.hra / 30) * paid_days
+    special_allowance = (salary.special_allowance / 30) * paid_days
+    telephone_allowance = (salary.telephone_allowance / 30) * paid_days
+    other_allowance = (salary.other_allowance / 30) * paid_days
+    conveyance = (salary.conveyance / 30) * paid_days
+    
+    # OT calculation (1.5x of basic hourly rate)
+    hourly_rate = salary.basic / 30 / 8
+    ot_amount = ot_hours * hourly_rate * 1.5
+    
+    # Gross earnings
+    gross_earnings = (basic_earned + vda + hra + special_allowance + 
+                     telephone_allowance + other_allowance + conveyance + ot_amount)
+    
+    # Calculate deductions
+    # PF: 12% on min(basic, 15000)
+    pf_base = min(salary.basic, 15000)
+    pf_employee = pf_base * 0.12
+    pf_employer = pf_base * 0.12
+    
+    # ESI: 0.75% employee, 3.25% employer if gross <= 21000
+    esi_employee = 0.0
+    esi_employer = 0.0
+    if gross_earnings <= 21000:
+        esi_employee = gross_earnings * 0.0075
+        esi_employer = gross_earnings * 0.0325
+    
+    # LWF (Haryana): Fixed amount
+    lwf = 20.0 if gross_earnings > 0 else 0.0
+    
+    # Total deductions
+    total_deductions = pf_employee + esi_employee + lwf + advance
+    
+    # Net pay
+    net_pay = gross_earnings - total_deductions
+    
+    return {
+        "paid_days": paid_days,
+        "basic_earned": round(basic_earned, 2),
+        "vda": round(vda, 2),
+        "hra": round(hra, 2),
+        "special_allowance": round(special_allowance, 2),
+        "telephone_allowance": round(telephone_allowance, 2),
+        "other_allowance": round(other_allowance, 2),
+        "conveyance": round(conveyance, 2),
+        "ot_hours": ot_hours,
+        "ot_amount": round(ot_amount, 2),
+        "gross_earnings": round(gross_earnings, 2),
+        "pf_employee": round(pf_employee, 2),
+        "pf_employer": round(pf_employer, 2),
+        "esi_employee": round(esi_employee, 2),
+        "esi_employer": round(esi_employer, 2),
+        "lwf": round(lwf, 2),
+        "advance_deduction": round(advance, 2),
+        "other_deduction": 0.0,
+        "total_deductions": round(total_deductions, 2),
+        "net_pay": round(net_pay, 2)
+    }
+
+@api_router.post("/payroll/generate", response_model=dict)
+async def generate_payroll(
+    data: PayrollCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role(UserRole.HR, UserRole.ADMIN))
+):
+    """Generate payroll for a specific month"""
+    month = data.month
+    year = data.year
+    
+    # Get employees to process
+    if data.employee_ids:
+        result = await db.execute(
+            select(Employee).where(Employee.emp_id.in_(data.employee_ids))
+        )
+    else:
+        result = await db.execute(
+            select(Employee).where(Employee.status == EmployeeStatus.ACTIVE)
+        )
+    
+    employees = result.scalars().all()
+    success_count = 0
+    error_count = 0
+    errors = []
+    
+    for employee in employees:
+        try:
+            # Check if payroll already exists
+            existing = await db.execute(
+                select(Payroll).where(
+                    and_(
+                        Payroll.emp_id == employee.emp_id,
+                        Payroll.month == month,
+                        Payroll.year == year
+                    )
+                )
+            )
+            if existing.scalar_one_or_none():
+                error_count += 1
+                errors.append(f"Payroll already exists for {employee.emp_id}")
+                continue
+            
+            # Get salary structure
+            salary_result = await db.execute(
+                select(SalaryStructure).where(SalaryStructure.emp_id == employee.emp_id)
+            )
+            salary_structure = salary_result.scalar_one_or_none()
+            
+            if not salary_structure:
+                error_count += 1
+                errors.append(f"No salary structure for {employee.emp_id}")
+                continue
+            
+            # Calculate paid days from attendance
+            from_date = datetime(year, month, 1, tzinfo=timezone.utc)
+            if month == 12:
+                to_date = datetime(year + 1, 1, 1, tzinfo=timezone.utc)
+            else:
+                to_date = datetime(year, month + 1, 1, tzinfo=timezone.utc)
+            
+            attendance_result = await db.execute(
+                select(Attendance).where(
+                    and_(
+                        Attendance.emp_id == employee.emp_id,
+                        Attendance.date >= from_date,
+                        Attendance.date < to_date,
+                        Attendance.status == AttendanceStatus.PRESENT
+                    )
+                )
+            )
+            paid_days = len(attendance_result.scalars().all())
+            
+            # Get OT hours and advances
+            ot_result = await db.execute(
+                select(func.sum(OTAdvance.ot_hours), func.sum(OTAdvance.advance_amount)).where(
+                    and_(
+                        OTAdvance.emp_id == employee.emp_id,
+                        OTAdvance.date >= from_date,
+                        OTAdvance.date < to_date
+                    )
+                )
+            )
+            ot_data = ot_result.one()
+            ot_hours = ot_data[0] or 0.0
+            advance_amount = ot_data[1] or 0.0
+            
+            # Calculate payroll
+            payroll_calc = calculate_payroll(salary_structure, paid_days, ot_hours, advance_amount)
+            
+            # Create payroll record
+            payroll = Payroll(
+                emp_id=employee.emp_id,
+                month=month,
+                year=year,
+                created_by=current_user.id,
+                **payroll_calc
+            )
+            db.add(payroll)
+            success_count += 1
+            
+        except Exception as e:
+            error_count += 1
+            errors.append(f"Error for {employee.emp_id}: {str(e)}")
+    
+    await db.commit()
+    
+    return {
+        "success_count": success_count,
+        "error_count": error_count,
+        "errors": errors
+    }
+
+@api_router.get("/payroll", response_model=List[PayrollResponse])
+async def get_payroll(
+    month: int,
+    year: int,
+    status: Optional[str] = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    query = select(Payroll).options(selectinload(Payroll.employee)).where(
+        and_(Payroll.month == month, Payroll.year == year)
+    )
+    
+    if status:
+        query = query.where(Payroll.status == status)
+    
+    query = query.order_by(Payroll.emp_id)
+    result = await db.execute(query)
+    payrolls = result.scalars().all()
+    
+    return [PayrollResponse(
+        id=p.id,
+        emp_id=p.emp_id,
+        employee_name=p.employee.name if p.employee else None,
+        month=p.month,
+        year=p.year,
+        paid_days=p.paid_days,
+        basic_earned=p.basic_earned,
+        vda=p.vda,
+        hra=p.hra,
+        special_allowance=p.special_allowance,
+        telephone_allowance=p.telephone_allowance,
+        other_allowance=p.other_allowance,
+        conveyance=p.conveyance,
+        ot_hours=p.ot_hours,
+        ot_amount=p.ot_amount,
+        gross_earnings=p.gross_earnings,
+        pf_employee=p.pf_employee,
+        pf_employer=p.pf_employer,
+        esi_employee=p.esi_employee,
+        esi_employer=p.esi_employer,
+        lwf=p.lwf,
+        advance_deduction=p.advance_deduction,
+        other_deduction=p.other_deduction,
+        total_deductions=p.total_deductions,
+        net_pay=p.net_pay,
+        status=p.status,
+        created_at=p.created_at
+    ) for p in payrolls]
+
+@api_router.post("/payroll/approve", response_model=dict)
+async def approve_payroll(
+    data: PayrollApprovalCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role(UserRole.HR, UserRole.ACCOUNTS, UserRole.ADMIN))
+):
+    """Approve or reject payroll records"""
+    success_count = 0
+    
+    for payroll_id in data.payroll_ids:
+        result = await db.execute(select(Payroll).where(Payroll.id == payroll_id))
+        payroll = result.scalar_one_or_none()
+        
+        if not payroll:
+            continue
+        
+        # Create approval record
+        approval = PayrollApproval(
+            payroll_id=payroll_id,
+            approved_by=current_user.id,
+            approval_level=current_user.role.value,
+            action=data.action,
+            remarks=data.remarks
+        )
+        db.add(approval)
+        
+        # Update payroll status
+        if data.action == "approve":
+            if current_user.role == UserRole.HR:
+                payroll.status = PayrollStatus.PENDING_ACCOUNTS
+            elif current_user.role in [UserRole.ACCOUNTS, UserRole.ADMIN]:
+                payroll.status = PayrollStatus.APPROVED
+        elif data.action == "reject":
+            payroll.status = PayrollStatus.DRAFT
+        
+        success_count += 1
+    
+    await db.commit()
+    
+    return {"success_count": success_count, "message": f"{data.action.capitalize()}d {success_count} payroll records"}
+
+# =============================================================================
+# DASHBOARD ENDPOINTS
+# =============================================================================
+
+@api_router.get("/dashboard/stats", response_model=DashboardStats)
+async def get_dashboard_stats(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    # Total active employees
+    emp_result = await db.execute(
+        select(func.count(Employee.emp_id)).where(Employee.status == EmployeeStatus.ACTIVE)
+    )
+    total_active_employees = emp_result.scalar() or 0
+    
+    # Total sites
+    site_result = await db.execute(
+        select(func.count(Site.id)).where(Site.is_active == True)
+    )
+    total_sites = site_result.scalar() or 0
+    
+    # Pending attendance (example: current month)
+    now = datetime.now(timezone.utc)
+    from_date = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
+    
+    att_result = await db.execute(
+        select(func.count(Attendance.id)).where(Attendance.date >= from_date)
+    )
+    attendance_count = att_result.scalar() or 0
+    
+    # Pending payroll
+    payroll_result = await db.execute(
+        select(func.count(Payroll.id)).where(
+            or_(
+                Payroll.status == PayrollStatus.PENDING_HR,
+                Payroll.status == PayrollStatus.PENDING_ACCOUNTS
+            )
+        )
+    )
+    pending_payroll_count = payroll_result.scalar() or 0
+    
+    # Current month payroll cost
+    cost_result = await db.execute(
+        select(func.sum(Payroll.net_pay)).where(
+            and_(
+                Payroll.month == now.month,
+                Payroll.year == now.year
+            )
+        )
+    )
+    current_month_payroll_cost = cost_result.scalar() or 0.0
+    
+    # Site-wise count
+    site_count_result = await db.execute(
+        select(
+            Site.name,
+            func.count(Employee.emp_id)
+        )
+        .join(Employee, Employee.current_site_id == Site.id, isouter=True)
+        .where(and_(Site.is_active == True, Employee.status == EmployeeStatus.ACTIVE))
+        .group_by(Site.name)
+    )
+    site_wise_count = [{"site_name": row[0], "count": row[1]} for row in site_count_result.all()]
+    
+    return DashboardStats(
+        total_active_employees=total_active_employees,
+        total_sites=total_sites,
+        pending_attendance_count=attendance_count,
+        pending_payroll_count=pending_payroll_count,
+        current_month_payroll_cost=float(current_month_payroll_cost),
+        site_wise_count=site_wise_count
+    )
+
 @api_router.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"message": "Payroll & Labour Management System API"}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
-    
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
-
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
-    
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
-    
-    return status_checks
-
-# Include the router in the main app
+# Include router and middleware
 app.include_router(api_router)
 
 app.add_middleware(
@@ -76,14 +1295,3 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
-
-@app.on_event("shutdown")
-async def shutdown_db_client():
-    client.close()
