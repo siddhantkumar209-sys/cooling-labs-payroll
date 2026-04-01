@@ -18,6 +18,17 @@ import PayrollPage from './pages/PayrollPage';
 import ReportsPage from './pages/ReportsPage';
 import './App.css';
 
+if (typeof window !== 'undefined' && !window.__resizeObserverGuardInstalled) {
+  const resizeObserverGuard = (event) => {
+    if (typeof event?.message === 'string' && event.message.includes('ResizeObserver loop completed with undelivered notifications')) {
+      event.stopImmediatePropagation();
+    }
+  };
+
+  window.addEventListener('error', resizeObserverGuard);
+  window.__resizeObserverGuardInstalled = true;
+}
+
 function App() {
   return (
     <AuthProvider>

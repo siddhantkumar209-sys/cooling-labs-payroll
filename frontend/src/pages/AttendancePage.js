@@ -98,20 +98,32 @@ export default function AttendancePage() {
   };
 
   const handleSiteSelect = (siteId) => {
-    setBulkData({ ...bulkData, site_id: siteId, entries: [] });
     const siteEmployees = employees.filter(emp => emp.current_site_id === siteId);
     const entries = siteEmployees.map(emp => ({
       emp_id: emp.emp_id,
       name: emp.name,
       status: 'Present',
     }));
-    setBulkData(prev => ({ ...prev, entries }));
+    setBulkData(prev => ({
+      ...prev,
+      site_id: siteId,
+      entries,
+    }));
   };
 
   const updateBulkEntry = (index, field, value) => {
-    const newEntries = [...bulkData.entries];
-    newEntries[index][field] = value;
-    setBulkData({ ...bulkData, entries: newEntries });
+    setBulkData(prev => {
+      const nextEntries = [...prev.entries];
+      nextEntries[index] = {
+        ...nextEntries[index],
+        [field]: value,
+      };
+
+      return {
+        ...prev,
+        entries: nextEntries,
+      };
+    });
   };
 
   const resetForm = () => {

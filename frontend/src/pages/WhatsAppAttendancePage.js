@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../components/ui/card';
 import { Button } from '../components/ui/button';
@@ -29,6 +29,7 @@ export default function WhatsAppAttendancePage() {
   const { user } = useAuth();
   const [testMessage, setTestMessage] = useState('ATT EMP001 Present SITE1');
   const [parsedResult, setParsedResult] = useState(null);
+  const webhookInputRef = useRef(null);
 
   const webhookUrl = `${process.env.REACT_APP_BACKEND_URL}/api/whatsapp/webhook`;
   const supervisorContacts = [
@@ -65,9 +66,19 @@ export default function WhatsAppAttendancePage() {
     },
   ];
 
-  const copyToClipboard = (text) => {
-    navigator.clipboard.writeText(text);
-    toast.success('Copied to clipboard!');
+  const copyToClipboard = async (text) => {
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('Clipboard API unavailable');
+      }
+
+      await navigator.clipboard.writeText(text);
+      toast.success('Copied to clipboard!');
+    } catch (error) {
+      webhookInputRef.current?.focus();
+      webhookInputRef.current?.select();
+      toast.info('Copy blocked in this browser, please copy manually');
+    }
   };
 
   const parseTestMessage = () => {
@@ -125,7 +136,7 @@ export default function WhatsAppAttendancePage() {
             <div>
               <Label className="text-sm font-semibold text-[#0A192F]">Webhook URL</Label>
               <div className="mt-2 flex gap-2">
-                <Input value={webhookUrl} readOnly className="font-mono text-sm" data-testid="whatsapp-webhook-url-input" />
+                <Input ref={webhookInputRef} value={webhookUrl} readOnly onClick={() => webhookInputRef.current?.select()} className="font-mono text-sm" data-testid="whatsapp-webhook-url-input" />
                 <Button onClick={() => copyToClipboard(webhookUrl)} variant="outline" className="flex-shrink-0" data-testid="whatsapp-copy-webhook-button">
                   <Copy size={18} />
                 </Button>
